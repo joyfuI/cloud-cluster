@@ -129,6 +129,13 @@ def _debug_rc_error(method, trace, job, message):
         logger.debug("rc error detail trace=%s method=%s job=%s message=%r", trace, method, job, safe)
 
 
+def _endpoint_fs(endpoint):
+    if endpoint.account_id == "local":
+        # Match rclone's Standard encoding so native path components pass through literally.
+        return f":local,encoding='Slash,Ctl,Del,Dot':{endpoint.fs}"
+    return endpoint.fs
+
+
 class RcloneAdapter:
     def __init__(self, dll_path=None):
         global _runtime
@@ -285,7 +292,7 @@ class RcloneAdapter:
         result = self.run(
             "operations/stat",
             context,
-            fs=endpoint.fs,
+            fs=_endpoint_fs(endpoint),
             remote=endpoint.path,
             opt={"showHash": True, "showOrigIDs": True},
         )
@@ -317,9 +324,9 @@ class RcloneAdapter:
         self.run(
             "operations/copyfile",
             context,
-            srcFs=source.fs,
+            srcFs=_endpoint_fs(source),
             srcRemote=source.path,
-            dstFs=target.fs,
+            dstFs=_endpoint_fs(target),
             dstRemote=target.path,
             _config={
                 "IgnoreTimes": True,
@@ -369,7 +376,7 @@ class RcloneAdapter:
         result = self.run(
             "operations/hashsumfile",
             context,
-            fs=endpoint.fs,
+            fs=_endpoint_fs(endpoint),
             remote=endpoint.path,
             hashType="SHA-256",
             download=download,

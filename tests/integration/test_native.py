@@ -64,6 +64,35 @@ def test_actual_dll_listing_copy_hash_and_plain_config(native):
         assert backend.rpc("rc/noop", n=i)["n"] == i
 
 
+def test_native_filenames_survive_folder_upload(native, tmp_path):
+    backend, _ = native
+    source = tmp_path / "sample：folder"
+    source.mkdir()
+    files = {"example：01.bin": b"first", "example｜02／part‛.bin": b"second"}
+    for name, data in files.items():
+        (source / name).write_bytes(data)
+    accounts = []
+    for name in ("first", "second"):
+        target = tmp_path / name
+        target.mkdir()
+        accounts.append(CloudAccount(name, "cc_local_test", "local", target.as_posix()))
+    engine = OperationEngine(backend, accounts)
+
+    plan = engine.plan_uploads((source,), "", TaskContext())
+    assert len(plan.copies) == 2 * len(files)
+    assert engine.execute(plan, TaskContext(), approved=True).outcome == "완료"
+    for copy in plan.copies:
+        path = copy.target.path.removeprefix(f"{source.name}/")
+        digest = hashlib.sha256(files[path]).hexdigest()
+        assert backend.hash_file(copy.source.endpoint) == backend.hash_file(copy.target) == digest
+
+    saved_copy = plan.copies[0].target
+    downloaded = source / "download｜copy.bin"
+    download = engine.plan_download(backend.stat(saved_copy), downloaded)
+    assert engine.execute(download, TaskContext(), approved=True).outcome == "완료"
+    assert downloaded.read_bytes() == files[saved_copy.path.split("/")[-1]]
+
+
 @pytest.mark.parametrize("cancel_transfer", [False, True], ids=["copy", "cancel-transfer"])
 def test_windows_folder_drop_downloads_virtual_files(
     native, qtbot, monkeypatch, tmp_path, cancel_transfer
