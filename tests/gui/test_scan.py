@@ -271,7 +271,8 @@ def test_issue_dialog_repairs_then_rescans_original_scope(
 
     def finished():
         return (
-            not window.workers.pending
+            not window._repair_busy
+            and not window.workers.pending
             and not window.transfers.busy
             and all(task.id in window._reported_tasks for task in window.transfers.tasks.values())
         )

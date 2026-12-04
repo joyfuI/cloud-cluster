@@ -231,7 +231,7 @@ def test_finished_transfer_updates_capacity_without_querying_again(capacity_ui, 
     task = TransferTask("finished", "upload", TaskContext(), state="완료")
     window.transfers.tasks[task.id] = task
     window.update_task(task)
-    qtbot.waitUntil(lambda: not window.workers.pending)
+    qtbot.waitUntil(lambda: window._task_browse_request is None and not window.workers.pending)
     assert not calls
     assert window.capacity_label.text().endswith("남은 100 B / 전체 200 B")
 

@@ -1,6 +1,6 @@
 # Third-party libraries and corresponding source
 
-Cloud Cluster uses unmodified Qt/PySide6 6.12.0 libraries under LGPL-3.0 and
+Cloud Cluster uses unmodified Qt/PySide6 6.12.1 libraries under LGPL-3.0 and
 rclone v1.76.0 under MIT. The DLL adds one RC entry point for rclone's directory
 rename operations. Its source is `scripts/rclone-rename-dir.go` in the repository
 and `licenses/rclone-rename-dir.go` in the distribution. The Python wrapper is
@@ -9,9 +9,9 @@ The application itself does not select a new license through this notice.
 
 Exact upstream sources and build instructions are available without charge:
 
-- Qt 6.12.0 (all Qt modules): https://download.qt.io/official_releases/qt/6.12/6.12.0/single/
-- Qt base source: https://github.com/qt/qtbase/tree/v6.12.0
-- PySide6 and Shiboken 6.12.0: https://github.com/qt/qtforpython/tree/v6.12.0
+- Qt 6.12.1 (all Qt modules): https://download.qt.io/official_releases/qt/6.12/6.12.1/single/
+- Qt base source: https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz
+- PySide6 and Shiboken 6.12.1: https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/
 - Qt/PySide build instructions: https://doc.qt.io/qtforpython-6/building_from_source/index.html
 - rclone v1.76.0: https://github.com/rclone/rclone/tree/e982ff36668f5130d94b4f70409babb3d964df42
 - Vendored Python wrapper: https://github.com/rclone/rclone/tree/be8d6044eacb843b74d335db0c5fbe09222031fe/librclone

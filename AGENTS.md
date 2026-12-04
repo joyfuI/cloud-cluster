@@ -611,6 +611,7 @@
   `finally`를 보완하고 런타임 빌드 기능을 제거했다. 갱신 시 이 차이를 보존하고 ABI를 검증한다.
 - Nuitka 4.3에서 Python 3.15 호환 실패를 겪었다. 2026-11-12 Nuitka 4.3.5를 고정하고
   uv 0.13.7에서 환경의 3일 공개일 제한으로 잠금 파일을 확인했다. 이전 Nuitka의 공개일 예외는 제거했다.
+  2026-12-05 Python 3.15를 공식 지원하는 Nuitka 4.4 계열로 갱신했다.
 - Nuitka는 `--python-flag=-m src/cloud_cluster`로 패키지를 진입점으로 사용한다.
   `__main__.py`를 직접 넘기면 진입점 지정 방식에 대한 경고가 나온다.
   onefile이 앱의 import를 따라가며, `--include-package=cloud_cluster`를 함께 지정하면
@@ -619,7 +620,6 @@
   단계적으로 폐지하고 UCRT64로 이전을 권고해 DLL 빌드 기본 경로를 바꿨다. `gcc.exe`를 절대 경로로
   호출해도 `cc1.exe`가 의존 DLL을 찾으려면 같은 `bin` 경로가 필요하다. `go`를 먼저 찾은 뒤 빌드 중에만
   컴파일러 폴더를 `PATH` 앞에 둔다. Nuitka의 Python 3.15 패키징에 MinGW를 적용하면 실패했다.
-  Python 3.15 지원은 실험적이므로 컴파일 성공만으로 끝내지 않는다.
 - 번역 파일 조회의 `python -c` 인자는 PowerShell에서 큰따옴표로 감싸고 Python 파일명에는
   작은따옴표를 쓴다. Windows PowerShell 5.1의 네이티브 인자 전달은 내부 큰따옴표를 제거해
   파일이 있어도 `NameError`로 패키징을 중단시킨다.
@@ -711,6 +711,9 @@ $testDir = 'build/pytest-' + [guid]::NewGuid().ToString('N')
 - pytest-qt는 fixture의 `finally`보다 먼저 창을 닫을 수 있다. 가짜 대기 작업을 남기는 화면 검사에서는
   `qtbot.addWidget`의 `before_close_func`로 종료 완료 상태를 지정한다. 실제 종료를 검증하는
   테스트에는 이 우회를 적용하지 않는다.
+- 문제 해결 테스트는 작업 완료 신호 뒤 결과 재확인까지 기다린다. `_repair_busy`가 해제된
+  뒤에 문제 목록과 버튼 상태를 확인한다. 전송 완료 후 용량을 확인하는 테스트는 예약된 목록
+  갱신과 worker가 모두 끝난 뒤 창을 닫는다.
 - rclone `LowLevelRetries`는 최소 1이어야 한다. 0으로 설정했을 때 네이티브 panic이 발생했다.
 - 사용자는 테스트 계정이 없다고 답했고 로컬 검증부터 진행하도록 지정했다.
   기존 사용자 rclone config나 기본 앱 데이터 경로를 테스트에 사용하지 않는다.
@@ -731,6 +734,11 @@ $testDir = 'build/pytest-' + [guid]::NewGuid().ToString('N')
 
 ### 후속 검증 조건
 
+- 2026-12-05 Windows 11 x64 / CPython 3.15.2 / PySide6 6.12.1에서 전체 offscreen 테스트
+  848개와 Ruff가 통과했다. Nuitka 4.4.1 / Zig 0.17.1 onefile을 빈 설정과 두 로컬 alias에서
+  실행해 한글 표시·목록 병합·정상 종료를 확인했다. Codex 샌드박스에서 Zig 캐시 파일의
+  이름 변경이 실패해 일반 Windows 환경에서 빌드했다. Windows 런타임 DLL을 포함하지
+  못했다는 경고가 나왔다.
 - 2026-11-13 Windows 11 x64 / CPython 3.15.2 / Nuitka 4.3.5 / Zig 0.16.0에서 패키지
   진입점 경고가 사라진 onefile을 확인했다. 빈 설정과 로컬 alias 두 개에서 한글 표시·목록
   병합·정상 종료를 확인했다. 압축 해제된 exe·DLL·빌드 정보·Go 모듈 목록의 해시가 일치했다.
