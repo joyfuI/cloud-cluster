@@ -146,6 +146,7 @@ class MainWindow(QMainWindow):
         self._refreshing = None
         self._task_rechecks = []
         self._task_browse_request = None
+        self._task_browse_proofs = {}
         self._task_refresh_running = False
         self._releasing_task_rechecks = False
         self._task_refresh_timer = QTimer(self)
@@ -1547,12 +1548,15 @@ class MainWindow(QMainWindow):
         row = next((item for item in rows if item.text(1) != "대기"), rows[0])
         self.show_task_progress(row, row.text(1), row.text(2) or row.text(0))
 
-    def queue_task_refresh(self, *, browse=False):
+    def queue_task_refresh(self, *, browse=False, proofs=()):
         if browse and self._task_browse_request != (self.generation, self.path):
             # A listing already started before this task finished.
             self.generation += 1
             self._task_browse_request = (self.generation, self.path)
+            self._task_browse_proofs.clear()
             self.begin_refresh(*self._task_browse_request, self.vfs.cached(self.path))
+        if browse:
+            self._task_browse_proofs.update((replica.fingerprint, digest) for replica, digest in proofs)
         if not self._task_refresh_running and not self._task_refresh_timer.isActive():
             self._task_refresh_timer.start(0)
 
@@ -1562,6 +1566,7 @@ class MainWindow(QMainWindow):
             return
         requests, self._task_rechecks = self._task_rechecks, []
         browse, self._task_browse_request = self._task_browse_request, None
+        browse_proofs, self._task_browse_proofs = self._task_browse_proofs, {}
         if browse != (self.generation, self.path) or self.mode != "browse":
             if browse is not None and self._refreshing == browse:
                 self._refreshing = None
@@ -1590,6 +1595,8 @@ class MainWindow(QMainWindow):
                     snapshots[path] = self.vfs.refresh(
                         path, context, on_partial, on_progress=on_progress
                     )
+                    if browse and path == browse[1]:
+                        snapshots[path] = self.vfs.apply_verification(snapshots[path], browse_proofs)
                 return snapshots[path]
 
             results = []
@@ -1714,7 +1721,7 @@ class MainWindow(QMainWindow):
 
         original = {entry.key: entry for entry in self.scan_results if entry.key in keys}
         if refresh_browse and not self._closing:
-            self.queue_task_refresh(browse=True)
+            self.queue_task_refresh(browse=True, proofs=proofs)
         if not original or self.vfs is None or self._closing:
             if tracked:
                 reason = (

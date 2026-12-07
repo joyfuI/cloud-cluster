@@ -912,66 +912,63 @@ class OperationEngine:
                 results.append(StepResult(display.account_id, display.path, "전송 검증", "ok"))
                 return target, *verified
 
-    def _cache_upload_verification(self, path, copies, context):
+    def _verify_upload(self, path, copies, context):
         store = self.verification_store
         source = copies[0][0]
-        source_hashes = set(store.content_hashes(source.version))
-        proven = [
-            (target, replica, digest)
-            for original, target, replica, digest in copies
-            if original == source
-            and (
-                digest
-                or (
-                    source.version.size is not None
-                    and source.version.size == replica.size
-                    and source_hashes.intersection(store.content_hashes(replica))
-                )
-            )
-        ]
-        if not proven:
-            return
-
-        uploaded = {target.account_id: replica for _, target, replica, _ in copies}
+        uploaded = {target.account_id: (replica, digest) for _, target, replica, digest in copies}
         replicas = []
         for account in self.accounts:
             if not account.enabled or is_excluded(account, path):
                 continue
-            replica = uploaded.get(account.id)
-            if replica is None:
+            if account.id in uploaded:
+                replica, _ = uploaded[account.id]
+            else:
                 replica = self.inspect(Endpoint(account.fs, path, account.id), context)
             if replica is not None:
                 replicas.append(replica)
         if assess(tuple(replicas), complete=True, expected_dirs=set()).status != Status.UNVERIFIED:
-            return
+            return ()
         restored = tuple(
             store.restore(self.account(replica.account_id), (replica,))[0] for replica in replicas
         )
         if assess(restored, complete=True, expected_dirs=set()).status != Status.UNVERIFIED:
-            return
+            return ()
 
-        cached = {replica.account_id: replica.verified_sha256 for replica in restored}
-        pending = [
-            (target, replica, digest)
-            for target, replica, digest in proven
-            if not cached.get(target.account_id)
-            or (digest and cached[target.account_id] != digest)
-        ]
-        if not pending:
-            return
-        digest = next((value for _, _, value in proven if value), "")
-        if not digest and any(not value for _, _, value in pending):
-            digest = dict(source_hashes).get("sha256") or self.backend.hash_file(
-                source.endpoint, context
-            )
-        self.assert_expected(source, context)
-        for _, target, replica, _ in copies:
-            self.assert_expected(ExpectedItem(target, replica), context)
-        context.check()
-        store.record(
-            (self.account(target.account_id), replica, value or digest)
-            for target, replica, value in pending
+        source_hashes = dict(store.content_hashes(source.version))
+        source_digest = source_hashes.get("sha256") or next(
+            (digest for original, _, _, digest in copies if original == source and digest), ""
         )
+        proofs, pending = [], []
+        for replica in restored:
+            hashes = dict(store.content_hashes(replica))
+            native = hashes.get("sha256", "")
+            _, transferred = uploaded.get(replica.account_id, (None, ""))
+            digest = transferred or native or replica.verified_sha256
+            if not digest:
+                if compare(source.version, replica) == "same" and any(
+                    source_hashes.get(kind) == value for kind, value in hashes.items()
+                ):
+                    if not source_digest:
+                        self.assert_expected(source, context)
+                        source_digest = self.backend.hash_file(source.endpoint, context)
+                    digest = source_digest
+                else:
+                    endpoint = self.endpoint(replica)
+                    self._describe(context, "업로드 후 정밀 검증", endpoint, replica.size)
+                    self.assert_expected(ExpectedItem(endpoint, replica), context)
+                    digest = self.backend.hash_file(endpoint, context)
+            proofs.append((replica, digest))
+            if digest != (replica.verified_sha256 or native):
+                pending.append((self.account(replica.account_id), replica, digest))
+
+        self._describe(context, "업로드 검증 결과 재확인", copies[0][1])
+        self.assert_expected(source, context)
+        for replica, _ in proofs:
+            self.assert_expected(ExpectedItem(self.endpoint(replica), replica), context)
+        context.check()
+        if pending:
+            store.record(pending)
+        return tuple(proofs)
 
     def preflight(self, plan, context):
         context.check()
@@ -1024,7 +1021,7 @@ class OperationEngine:
                 raise BackendError(ErrorKind.CHANGED, "이동 대상 폴더가 바뀌었습니다.")
 
     def _execute(self, plan, context, held, replaced_targets):
-        results, copied_targets = [], []
+        results, copied_targets, verification = [], [], []
         uploads = {}
         delete_total = len(plan.deletions) + len(plan.rmdirs)
         if plan.copies or plan.mkdirs or plan.renames:
@@ -1126,20 +1123,34 @@ class OperationEngine:
                 try:
                     context.check()
                     self._describe(context, "업로드 검증 결과 확인", copies[0][1])
-                    self._cache_upload_verification(path, copies, context)
+                    proofs = self._verify_upload(path, copies, context)
                 except BackendError as error:
-                    if error.kind != ErrorKind.CANCELLED:
-                        logger.warning(
-                            "upload verification cache skipped trace=%s error=%s",
-                            context.trace_id,
-                            error_summary(error),
+                    context.record_failure(error)
+                    results.append(
+                        StepResult(
+                            "", path, "업로드 후 정밀 검증",
+                            "cancelled" if error.kind == ErrorKind.CANCELLED else "error", str(error),
+                        )
+                    )
+                else:
+                    if proofs:
+                        verification.extend(proofs)
+                        equal = len({digest for _, digest in proofs}) == 1
+                        results.append(
+                            StepResult(
+                                "", path, "업로드 후 정밀 검증", "ok" if equal else "error",
+                                "복제본 SHA-256 일치" if equal else "복제본 내용 상이",
+                            )
                         )
         except Exception as error:
             cancelled = isinstance(error, BackendError) and error.kind == ErrorKind.CANCELLED
             state = "rejected" if isinstance(error, CopyRejected) else "error"
             context.record_failure(error)
             results.append(StepResult("", "", "중단", "cancelled" if cancelled else state, str(error)))
-        return OperationResult(plan.label, tuple(results), copied_targets=tuple(copied_targets))
+        return OperationResult(
+            plan.label, tuple(results), verification=tuple(verification),
+            copied_targets=tuple(copied_targets),
+        )
 
     def _validate_plan(self, plan):
         if not any((plan.copies, plan.deletions, plan.mkdirs, plan.rmdirs, plan.renames)):

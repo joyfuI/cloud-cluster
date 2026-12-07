@@ -10,15 +10,17 @@ from cloud_cluster.gui import window as window_module
 from cloud_cluster.gui.window import MainWindow
 from cloud_cluster.operations import local_endpoint
 from cloud_cluster.settings import Settings, SettingsStore
-from cloud_cluster.transfers import TaskContext
 from cloud_cluster.verification import VerificationStore
 
 
 @pytest.mark.parametrize(
     "case",
-    ["comparable", "cached", "different_hashes", "partial", "overwrite", "recovered", "changed", "extra"],
+    [
+        "comparable", "cached", "different_hashes", "partial", "both_missing", "overwrite",
+        "recovered", "changed", "extra", "mismatch", "read_failed", "uncacheable",
+    ],
 )
-def test_upload_saves_only_needed_verification_without_reading_cloud_again(
+def test_upload_verifies_only_copies_without_comparable_hashes(
     qtbot, monkeypatch, backend, accounts, tmp_path, case
 ):
     a, b, c = accounts
@@ -29,22 +31,31 @@ def test_upload_saves_only_needed_verification_without_reading_cloud_again(
     backend.put(local.fs, local.path, data)
     backend.hash_types[a.fs, "x"] = "md5"
     backend.hash_types[b.fs, "x"] = "md5" if case in {"comparable", "extra"} else "sha1"
-    if case in {"partial", "overwrite", "recovered"}:
+    if case in {
+        "partial", "both_missing", "overwrite", "recovered", "mismatch", "read_failed", "uncacheable"
+    }:
         backend.no_hashes.add(b.fs)
+    if case == "both_missing":
+        backend.no_hashes.add(a.fs)
     if case == "overwrite":
         backend.put(b.fs, "x", b"prev")
     if case == "extra":
         backend.put(c.fs, "x", data)
-        backend.hash_types[c.fs, "x"] = "sha1"
+        backend.no_hashes.add(c.fs)
         accounts[2] = replace(c, readonly=True)
+    if case == "read_failed":
+        backend.failures["hash", b.fs, "x"] = BackendError(ErrorKind.NETWORK)
 
     get_replica = backend.replica
 
     def replica(fs, path, account_id):
         item = get_replica(fs, path, account_id)
         if account_id == "local":
-            hashes = {kind: hashlib.new(kind, data).hexdigest() for kind in ("md5", "sha1")}
+            kinds = ("md5", "sha1", "sha256") if case in {"partial", "uncacheable"} else ("md5", "sha1")
+            hashes = {kind: hashlib.new(kind, data).hexdigest() for kind in kinds}
             item = replace(item, hashes=hashes)
+        if case == "uncacheable" and account_id == b.id:
+            item = replace(item, object_id="", version="")
         return item
 
     monkeypatch.setattr(backend, "replica", replica)
@@ -57,15 +68,17 @@ def test_upload_saves_only_needed_verification_without_reading_cloud_again(
             return digest
 
         monkeypatch.setattr(backend, "hash_file", hash_then_change)
-    if case == "recovered":
+    if case in {"recovered", "mismatch"}:
         copy_file = backend.copy_file
 
-        def copy_then_lose_response(origin, target, context):
+        def copy_with_unexpected_result(origin, target, context):
             copy_file(origin, target, context)
             if target.account_id == b.id:
-                raise BackendError(ErrorKind.NETWORK)
+                if case == "recovered":
+                    raise BackendError(ErrorKind.NETWORK)
+                backend.put(b.fs, "x", b"diff")
 
-        monkeypatch.setattr(backend, "copy_file", copy_then_lose_response)
+        monkeypatch.setattr(backend, "copy_file", copy_with_unexpected_result)
 
     window = MainWindow(backend, Settings(accounts=accounts), SettingsStore(tmp_path / "ui"))
     qtbot.addWidget(window)
@@ -91,39 +104,47 @@ def test_upload_saves_only_needed_verification_without_reading_cloud_again(
         monkeypatch.setattr(store, "record", capture)
         plan = window.engine.plan_upload(source, "x")
         task, = window.enqueue_uploads(plan)
-        qtbot.waitUntil(lambda: task.id in window._finished_tasks and not window.workers.pending)
-        assert task.state == "완료"
-
-        def reads():
-            return [fs for operation, fs, _ in backend.calls if operation == "hash"]
+        qtbot.waitUntil(
+            lambda: task.id in window._finished_tasks
+            and window._task_browse_request is None
+            and not window.workers.pending
+        )
+        failed = case in {"changed", "mismatch", "read_failed"}
+        assert task.state == ("일부 성공" if failed else "완료")
+        assert sum(step.action == "전송" and step.state == "ok" for step in task.result.steps) == (
+            1 if case == "recovered" else 2
+        )
 
         expected_reads = {
             "comparable": [],
             "cached": [],
+            "partial": [b.fs],
+            "both_missing": [a.fs, b.fs],
             "overwrite": [local.fs, b.fs],
             "recovered": [local.fs, b.fs],
+            "extra": [local.fs, c.fs],
+            "mismatch": [local.fs, b.fs],
+            "read_failed": [local.fs, b.fs],
+            "uncacheable": [b.fs],
         }.get(case, [local.fs])
-        assert reads() == expected_reads
+        assert [fs for operation, fs, _ in backend.calls if operation == "hash"] == expected_reads
         expected_writes = {
-            "comparable": [], "cached": [], "changed": [], "partial": [(a.id,)]
+            "comparable": [], "cached": [], "changed": [], "read_failed": [],
+            "extra": [(a.id, b.id, c.id)],
         }.get(case, [(a.id, b.id)])
         assert [tuple(sorted(ids)) for ids in writes] == expected_writes
 
+        status = {
+            "extra": Status.OVER, "mismatch": Status.CONFLICT,
+            "changed": Status.UNVERIFIED, "read_failed": Status.UNVERIFIED,
+        }.get(case, Status.HEALTHY)
+        assert window.snapshot.entries[0].assessment.status == status
         issues, complete, _ = window.vfs.scan("")
         assert complete
-        if case in {"partial", "extra", "changed"}:
-            entry, = issues
-            assert entry.assessment.status == Status.UNVERIFIED
-            if case != "changed":
-                result = window.verify_issue(entry, TaskContext())
-                assert "SHA-256 일치" in result.steps[-1].message
-                assert reads() == [*expected_reads, (c if case == "extra" else b).fs]
-                issues, _, _ = window.vfs.scan("")
-                assert [entry.assessment.status for entry in issues] == (
-                    [Status.OVER] if case == "extra" else []
-                )
-        else:
-            assert not issues
+        scan_status = Status.UNVERIFIED if case == "uncacheable" else status
+        assert [entry.assessment.status for entry in issues] == (
+            [] if scan_status == Status.HEALTHY else [scan_status]
+        )
     finally:
         qtbot.waitUntil(lambda: not window.transfers.busy and not window.workers.pending)
         window._shutdown_done = True

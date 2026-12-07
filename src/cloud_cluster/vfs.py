@@ -268,16 +268,7 @@ class VirtualFileSystem:
             if context:
                 context.check()
             snapshot = load_folder(parent, context, on_progress=progress if context else None)
-            if verified:
-                raw = snapshot
-                snapshot = self._verified_snapshot(raw, verified)
-                key = self.cache_key(parent)
-                with self.cache._lock:
-                    cached = self.cache._items.get(key)
-                    if cached is raw:
-                        self.cache.put(key, snapshot)
-                    elif cached and not cached.stale and cached.checked_at == raw.checked_at:
-                        self.cache.put(key, self._verified_snapshot(cached, verified))
+            snapshot = self.apply_verification(snapshot, verified)
             complete &= snapshot.complete
             current = {entry.key: entry for entry in snapshot.entries}
             for entry in selected:
@@ -299,6 +290,19 @@ class VirtualFileSystem:
         if context:
             context.check()
         return updates, complete
+
+    def apply_verification(self, snapshot, verified):
+        if not verified:
+            return snapshot
+        result = self._verified_snapshot(snapshot, verified)
+        key = self.cache_key(snapshot.path)
+        with self.cache._lock:
+            cached = self.cache._items.get(key)
+            if cached is snapshot:
+                self.cache.put(key, result)
+            elif cached and not cached.stale and cached.checked_at == snapshot.checked_at:
+                self.cache.put(key, self._verified_snapshot(cached, verified))
+        return result
 
     def _verified_snapshot(self, snapshot, verified):
         listings = tuple(
