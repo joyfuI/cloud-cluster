@@ -592,9 +592,10 @@
 
 ## 개발 환경과 호환성 결정
 
-- CPython 3.15.2 유지가 사용자 계획의 전제다. 패키징 문제를 피하려고 Python을 임의로
+- CPython 3.15.3을 사용한다. 패키징 문제를 피하려고 Python을 임의로
   낮추지 않는다. 이 개발 PC의 기본 `python`은 MSYS2일 수 있으므로 프로젝트의
   `.venv\Scripts\python.exe`를 명시하거나 `uv run`을 사용한다.
+- uv 0.14의 내장 빌드 백엔드를 사용하려고 `uv_build`도 0.14 계열로 맞췄다.
 - PySide6는 Windows 10 지원 범위를 유지하려고 6.12 계열에 고정했다.
   사용 모듈만 있는 Essentials를 선택했으며, 불필요한 Qt 모듈을 추가하지 않는다.
 - 계정 추가 창의 제공업체 선택은 항목 전체 길이로 너비를 계산하지 않는다. 실제 DLL의
@@ -607,6 +608,9 @@
   RC 전송·인증 통합 테스트, DLL이 반환하는 제공업체 도움말과 한국어 번역을 함께 확인한다.
   2026-11-12 Go 보안 패치를 반영하기 위해 rclone v1.76.0 DLL을 Go 1.27.4로 다시 빌드했다.
   실제 컴파일러 버전은 `go version -m`으로 DLL에서 확인한다.
+- 2026-12-26 rclone v1.76.1로 소스와 앱의 버전 검사를 맞췄다. Google Photos의
+  클라이언트 ID 도움말은 2027년 4월 요청 제한을 안내하지만 공유 ID 사용 확인 질문은
+  여전히 2026년 중단을 안내한다. 두 문구는 각 원문에 맞춰 별도로 번역한다.
 - 공식 Python 래퍼를 vendor로 가져오면서 JSON 해석 실패에도 반환 메모리를 해제하도록
   `finally`를 보완하고 런타임 빌드 기능을 제거했다. 갱신 시 이 차이를 보존하고 ABI를 검증한다.
 - Nuitka 4.3에서 Python 3.15 호환 실패를 겪었다. 2026-11-12 Nuitka 4.3.5를 고정하고
@@ -734,6 +738,16 @@ $testDir = 'build/pytest-' + [guid]::NewGuid().ToString('N')
 
 ### 후속 검증 조건
 
+- 2026-12-26 Windows 11 x64 / CPython 3.15.3 / PySide6 6.12.1에서 rclone v1.76.1 DLL로
+  통합 테스트 32개를 포함한 전체 offscreen 테스트 853개와 Ruff 0.17.8 검사가 통과했다.
+  검증한 DLL은 Go 1.27.5와 MSYS2 UCRT64 GCC 16.2.0 Rev7으로 빌드했다.
+  Nuitka 4.4.4 / Zig 0.17.1 onefile을 빈 설정과 로컬 alias 두 개로 각각 실행해
+  한글 표시·목록 병합·복제 부족 표시와 정상 종료를 확인했다. 실행 중 압축 해제된 301개 파일의
+  SHA-256이 빌드 폴더의 원본과 일치했다. Windows 런타임 추가 포함 경고가 나왔으며
+  정적 의존성에서 확인한 MSVCP·VCRUNTIME DLL 5개는 배포본에 포함됐다.
+  이후 개발 PC의 Rev8 환경에서 `gcc.exe`와 `ld.exe`가 0xC0000135로 실행되지 않았다.
+  다음 DLL 재빌드 전에는 UCRT64의 `libwinpthread-1.dll`, `libz-1.dll`, `libzstd.dll`과
+  컴파일러·링커 실행을 확인한다.
 - 2026-12-05 Windows 11 x64 / CPython 3.15.2 / PySide6 6.12.1에서 전체 offscreen 테스트
   848개와 Ruff가 통과했다. Nuitka 4.4.1 / Zig 0.17.1 onefile을 빈 설정과 두 로컬 alias에서
   실행해 한글 표시·목록 병합·정상 종료를 확인했다. Codex 샌드박스에서 Zig 캐시 파일의

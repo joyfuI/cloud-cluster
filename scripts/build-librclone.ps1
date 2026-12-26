@@ -2,8 +2,8 @@
 param([string]$SourceDir, [string]$Compiler = 'C:\msys64\ucrt64\bin\gcc.exe')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$tag = 'v1.76.0'
-$commit = 'e982ff36668f5130d94b4f70409babb3d964df42'
+$tag = 'v1.76.1'
+$commit = '90b51bb9bccc1df9ab0edb9524b30345315ab00b'
 if (-not $SourceDir) { $SourceDir = Join-Path $projectRoot "build\rclone-$tag" }
 if (-not (Test-Path -LiteralPath $SourceDir)) {
     git clone --depth 1 --branch $tag https://github.com/rclone/rclone.git $SourceDir

@@ -47,6 +47,11 @@ from cloud_cluster.gui.rclone_help_ko import translate_auth_text
             "401 Unauthorized",
         ),
         (
+            "Authentication failed - invalid token returned.\n\nTry Again?",
+            "서버가 반환한 토큰이 유효하지 않아",
+            "다시 시도할까요?",
+        ),
+        (
             "Couldn't decode response - try again (make sure you are using a matching version of rclone on both sides: invalid JSON\n",
             "인증 결과를 해석하지 못했습니다",
             "invalid JSON",

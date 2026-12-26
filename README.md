@@ -52,7 +52,7 @@ Cloud Cluster는 여러 클라우드 계정을 하나로 묶어서 관리할 수
 
 ## 소스 실행과 Windows 빌드
 
-일반 Windows CPython 3.15.2와 uv를 사용합니다. DLL을 빌드하려면 Go 1.27.4와 MSYS2 UCRT64 GCC가 필요합니다.
+일반 Windows CPython 3.15.3과 uv를 사용합니다. DLL을 빌드하려면 Go 1.27.5와 MSYS2 UCRT64 GCC가 필요합니다.
 MSYS2 UCRT64 터미널에서 `pacman -S mingw-w64-ucrt-x86_64-gcc`로 GCC를 설치합니다.
 빌드 스크립트는 `C:\msys64\ucrt64\bin\gcc.exe`를 기본으로 사용합니다. 다른 경로에 설치했다면
 `-Compiler`에 `gcc.exe`의 전체 경로를 지정합니다.
@@ -64,7 +64,7 @@ uv sync --locked
 uv run --locked cloud-cluster
 ```
 
-빌드 스크립트는 rclone v1.76.0의 고정 소스와 폴더 이름 변경 연결 코드를 사용해 `librclone.dll`을 생성합니다.
+빌드 스크립트는 rclone v1.76.1의 고정 소스와 폴더 이름 변경 연결 코드를 사용해 `librclone.dll`을 생성합니다.
 앱은 이 DLL을 직접 사용합니다. 배포본을 만들 때는 다음 명령을 실행합니다.
 
 ```powershell
@@ -72,7 +72,7 @@ uv sync --locked --all-groups
 .\scripts\package.ps1
 ```
 
-Nuitka 4.4.1과 Zig로 `dist\CloudCluster.exe`를 생성합니다.
+Nuitka 4.4.4와 Zig로 `dist\CloudCluster.exe`를 생성합니다.
 Qt 라이브러리와 한국어 번역, rclone DLL, 빌드 정보와 라이선스 고지를 exe에 포함합니다.
 이전 작업표시줄 고정 항목에 기본 아이콘이 남아 있으면 고정을 해제하고 새 `CloudCluster.exe`를 직접 실행해 확인하세요.
 **도움말 → 오픈소스 라이선스**에서 소스와 라이브러리 교체 안내를 볼 수 있습니다.

@@ -21,7 +21,7 @@ from .domain import (
 )
 from .replicas import validate_path
 
-RCLONE_VERSION = "v1.76.0"
+RCLONE_VERSION = "v1.76.1"
 _PROGRESS_METHODS = {
     "operations/copyfile",
     "operations/hashsumfile",

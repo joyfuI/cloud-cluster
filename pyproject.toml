@@ -13,13 +13,13 @@ dependencies = ["PySide6-Essentials==6.12.1"]
 cloud-cluster = "cloud_cluster:main"
 
 [build-system]
-requires = ["uv_build>=0.13.6,<0.14.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
 dev = ["pytest>=9,<10", "pytest-qt>=4.5,<5", "ruff>=0.14,<1"]
 deploy = [
-    "nuitka==4.4.1",
+    "nuitka==4.4.4",
     "ordered-set>=4.1,<5",
 ]
 

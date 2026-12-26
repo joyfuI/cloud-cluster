@@ -81,8 +81,27 @@ HELP_KO = {
     "FTP password.": "FTP 비밀번호입니다.",
     "FTP port number.": "FTP 포트 번호입니다.",
     "FTP username.": "FTP 사용자 이름입니다.",
+    (
+        "Trust the IP address in the server's PASV reply.\n\n"
+        "By default rclone ignores the IP address in the PASV reply and\n"
+        "makes the data connection to the same host as the control\n"
+        "connection. Enable this option to trust the IP address in the\n"
+        "PASV reply instead, which is needed for servers whose PASV reply\n"
+        "legitimately points at a different host than the control\n"
+        "connection.\n\n"
+        "The default is false to prevent a malicious server making direct\n"
+        "connections to other hosts on your network.\n\n"
+        "Try this option if transfers hang or fail with connection-refused\n"
+        "errors after upgrading to >= v1.76.0.\n"
+    ): (
+        "서버의 PASV 응답에 있는 IP 주소를 신뢰합니다.\n\n"
+        "기본적으로 rclone은 이 주소를 무시하고 제어 연결과 같은 호스트에 데이터를 전송합니다. "
+        "서버가 데이터 전송에 다른 호스트를 사용하는 경우에만 이 옵션을 켜세요.\n\n"
+        "악성 서버가 사용자 네트워크의 다른 호스트로 직접 연결을 유도하지 못하도록 기본값은 꺼짐입니다.\n\n"
+        "v1.76.0 이상으로 업데이트한 뒤 전송이 멈추거나 연결이 거부되면 이 설정을 확인하세요."
+    ),
     "Files larger than chunk size will be split in chunks.": "이 크기보다 큰 파일을 여러 청크로 나눕니다.",
-    "GZIP (levels -2 to 9):\n- -2 — Huffman encoding only. Only use if you know what you're doing.\n- -1 (default) — recommended; equivalent to level 5.\n- 0 — turns off compression.\n- 1–9 — increase compression at the cost of speed. Going past 6 generally offers very little return.\n \nZSTD (levels 0 to 4):\n- 0 — turns off compression entirely.\n- 1 — fastest compression with the lowest ratio.\n- 2 (default) — good balance of speed and compression.\n- 3 — better compression, but uses about 2–3x more CPU than the default.\n- 4 — best possible compression ratio (highest CPU cost).\n \nNotes:\n- Choose GZIP for wide compatibility; ZSTD for better speed/ratio tradeoffs.\n- Negative gzip levels: -2 = Huffman-only, -1 = default (≈ level 5).": "GZIP 압축 수준(-2~9):\n- -2: 허프만 인코딩만 사용합니다. 동작을 이해하는 경우에만 선택하세요.\n- -1(기본값): 권장값이며 수준 5와 같습니다.\n- 0: 압축하지 않습니다.\n- 1~9: 값이 클수록 압축률이 높고 속도가 느립니다. 6을 넘으면 보통 개선 폭이 작습니다.\n\nZSTD 압축 수준(0~4):\n- 0: 압축하지 않습니다.\n- 1: 가장 빠르지만 압축률은 가장 낮습니다.\n- 2(기본값): 속도와 압축률의 균형을 맞춥니다.\n- 3: 압축률이 높지만 기본값보다 CPU를 약 2~3배 사용합니다.\n- 4: 압축률이 가장 높고 CPU 사용량도 가장 많습니다.\n\n호환성이 중요하면 GZIP, 속도와 압축률의 균형이 중요하면 ZSTD를 선택하세요. GZIP의 음수 값은 -2(허프만 전용), -1(기본값, 약 수준 5)입니다.",
+    "GZIP (levels -2 to 9):\n- -2 — Huffman encoding only. Only use if you know what you're doing.\n- -1 (default) — recommended; equivalent to level 5.\n- 0 — turns off compression.\n- 1–9 — increase compression at the cost of speed. Going past 6 generally offers very little return.\n \nZSTD (levels 0 to 4):\n- 0 — turns off compression entirely.\n- 1 — fastest compression with the lowest ratio.\n- 2 (default) — good balance of speed and compression.\n- 3 — better compression, but uses about 2–3x more CPU than the default.\n- 4 — best possible compression ratio (highest CPU cost).\n \nNotes:\n- Choose GZIP for wide compatibility; ZSTD for better speed/ratio tradeoffs.\n- Negative gzip levels: -2 = Huffman-only, -1 = default (≈ level 5).\n- The default level is -1 which selects the default level of the\n  compression mode, equivalent to level 5 for gzip and level 2 for zstd.": "GZIP 압축 수준(-2~9):\n- -2: 허프만 인코딩만 사용합니다. 동작을 이해하는 경우에만 선택하세요.\n- -1(기본값): 권장값이며 수준 5와 같습니다.\n- 0: 압축하지 않습니다.\n- 1~9: 값이 클수록 압축률이 높고 속도가 느립니다. 6을 넘으면 보통 개선 폭이 작습니다.\n\nZSTD 압축 수준(0~4):\n- 0: 압축하지 않습니다.\n- 1: 가장 빠르지만 압축률은 가장 낮습니다.\n- 2(기본값): 속도와 압축률의 균형을 맞춥니다.\n- 3: 압축률이 높지만 기본값보다 CPU를 약 2~3배 사용합니다.\n- 4: 압축률이 가장 높고 CPU 사용량도 가장 많습니다.\n\n호환성이 중요하면 GZIP, 속도와 압축률의 균형이 중요하면 ZSTD를 선택하세요. 기본값인 -1을 선택하면 GZIP은 수준 5, ZSTD는 수준 2를 사용합니다.",
     "Get AWS credentials from runtime (environment variables or EC2/ECS meta data if no env vars).\n\nOnly applies if access_key_id and secret_access_key is blank.": "실행 환경에서 AWS 자격 증명을 가져옵니다. 환경 변수를 먼저 사용하고, 없으면 EC2/ECS 메타데이터를 사용합니다.\n\naccess_key_id와 secret_access_key가 모두 비어 있을 때만 적용됩니다.",
     "Get GCP IAM credentials from runtime (environment variables or instance meta data if no env vars).\n\nOnly applies if service_account_file and service_account_credentials is blank.": "실행 환경에서 GCP IAM 자격 증명을 가져옵니다. 환경 변수를 먼저 사용하고, 없으면 인스턴스 메타데이터를 사용합니다.\n\nservice_account_file과 service_account_credentials가 모두 비어 있을 때만 적용됩니다.",
     "Get QingStor credentials from runtime.\n\nOnly applies if access_key_id and secret_access_key is blank.": "실행 환경에서 QingStor 자격 증명을 가져옵니다.\n\naccess_key_id와 secret_access_key가 모두 비어 있을 때만 적용됩니다.",
@@ -110,7 +129,7 @@ HELP_KO = {
     "Maximum time to keep checksums in cache (0 = no cache, off = cache forever).": "체크섬을 캐시에 보관할 최대 시간입니다. 0은 캐시 사용 안 함, off는 무기한 보관입니다.",
     "Name of the WebDAV site/service/software you are using.": "사용 중인 WebDAV 서비스 이름입니다.",
     "Name of the library.\n\nLeave blank to access all non-encrypted libraries.": "라이브러리 이름입니다.\n\n비워 두면 암호화되지 않은 모든 라이브러리에 접근합니다.",
-    "OAuth Client Id.\n\nCreating your own is now strongly recommended.\nIf you leave this blank rclone uses a shared client_id which is being retired and will stop working during 2026.\nSee https://rclone.org/googlephotos/#making-your-own-client-id for how to create your own.": "OAuth 클라이언트 ID입니다.\n\n직접 발급받은 ID 사용을 강력히 권장합니다. 비워 두면 rclone의 공유 client_id를 사용하지만, 이 공유 ID는 폐지 중이며 2026년 중 작동을 중단할 예정입니다.\n발급 방법: https://rclone.org/googlephotos/#making-your-own-client-id",
+    "OAuth Client Id.\n\nCreating your own is now strongly recommended.\nIf you leave this blank rclone uses a shared client_id which will be heavily rate limited from 1st April 2027.\nSee https://rclone.org/googlephotos/#making-your-own-client-id for how to create your own.": "OAuth 클라이언트 ID입니다.\n\n직접 발급받은 ID 사용을 강력히 권장합니다. 비워 두면 rclone의 공유 client_id를 사용합니다. 2027년 4월 1일부터는 공유 ID로 보낼 수 있는 요청 수가 크게 제한됩니다.\n발급 방법: https://rclone.org/googlephotos/#making-your-own-client-id",
     "OAuth Client Id.\n\nLeave blank normally.": "OAuth 클라이언트 ID입니다.\n\n일반적으로 비워 두세요.",
     "OAuth Client Secret.\n\nLeave blank normally.": "OAuth 클라이언트 비밀 키입니다.\n\n일반적으로 비워 두세요.",
     "OAuth Client Secret.\n\nLeave blank to use rclone's shared client_id.\nIf you created your own client_id then enter its client secret here.": "OAuth 클라이언트 비밀 키입니다.\n\n비워 두면 rclone의 공유 client_id를 사용합니다. 직접 client_id를 발급받았다면 그 ID의 클라이언트 비밀 키를 입력하세요.",
@@ -283,6 +302,7 @@ AUTH_TEXT_KO = {
     "SMS code can't be blank": "문자 인증 코드를 입력해야 합니다.",
     "Password can't be blank": "비밀번호를 입력해야 합니다.",
     "Authentication failed - no token returned.\n\nTry Again?": "인증 정보가 반환되지 않아 인증에 실패했습니다.\n\n다시 시도할까요?",
+    "Authentication failed - invalid token returned.\n\nTry Again?": "서버가 반환한 토큰이 유효하지 않아 인증에 실패했습니다.\n\n다시 시도할까요?",
     "username (email address)": "사용자 이름(이메일 주소)을 입력하세요.",
     "Your Sugarsync password.\n\nOnly required during setup and will not be stored.": "SugarSync 비밀번호를 입력하세요.\n\n설정 과정에서만 사용하며 저장하지 않습니다.",
     "Type of authentication.": "인증 방식을 선택하세요.",

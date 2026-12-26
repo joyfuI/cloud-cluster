@@ -1,7 +1,7 @@
 # Third-party libraries and corresponding source
 
 Cloud Cluster uses unmodified Qt/PySide6 6.12.1 libraries under LGPL-3.0 and
-rclone v1.76.0 under MIT. The DLL adds one RC entry point for rclone's directory
+rclone v1.76.1 under MIT. The DLL adds one RC entry point for rclone's directory
 rename operations. Its source is `scripts/rclone-rename-dir.go` in the repository
 and `licenses/rclone-rename-dir.go` in the distribution. The Python wrapper is
 vendored with documented changes.
@@ -13,9 +13,9 @@ Exact upstream sources and build instructions are available without charge:
 - Qt base source: https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz
 - PySide6 and Shiboken 6.12.1: https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/
 - Qt/PySide build instructions: https://doc.qt.io/qtforpython-6/building_from_source/index.html
-- rclone v1.76.0: https://github.com/rclone/rclone/tree/e982ff36668f5130d94b4f70409babb3d964df42
+- rclone v1.76.1: https://github.com/rclone/rclone/tree/90b51bb9bccc1df9ab0edb9524b30345315ab00b
 - Vendored Python wrapper: https://github.com/rclone/rclone/tree/be8d6044eacb843b74d335db0c5fbe09222031fe/librclone
-- CPython 3.15.2: https://www.python.org/downloads/source/
+- CPython 3.15.3: https://www.python.org/downloads/release/python-3153/
 
 The onefile distribution extracts Qt DLLs and PySide6/Shiboken extension modules
 as separate files into a unique `%TEMP%\onefile_*` directory while running.
