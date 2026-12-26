@@ -93,6 +93,53 @@ def test_native_filenames_survive_folder_upload(native, tmp_path):
     assert downloaded.read_bytes() == files[saved_copy.path.split("/")[-1]]
 
 
+def test_native_batch_download_preserves_merged_tree(native, qtbot, monkeypatch, tmp_path):
+    from cloud_cluster.gui import window as window_module
+
+    backend, _ = native
+    destination = tmp_path / "out"
+    destination.mkdir()
+    accounts = []
+    for name in ("first", "second"):
+        root = tmp_path / name
+        folder = root / "parent" / "자료" / "nested"
+        folder.mkdir(parents=True)
+        (folder / f"{name}.bin").write_bytes(name.encode())
+        (folder / "empty").mkdir()
+        (root / "parent" / "common.txt").write_bytes(b"common")
+        accounts.append(CloudAccount(name, "cc_local_test", "local", root.as_posix()))
+
+    errors = []
+    monkeypatch.setattr(window_module, "message", lambda parent, error: errors.append(str(error)))
+    monkeypatch.setattr(window_module.QFileDialog, "getExistingDirectory", lambda *args: str(destination))
+    window = window_module.MainWindow(
+        backend, Settings(accounts=accounts), SettingsStore(tmp_path / "ui")
+    )
+    qtbot.addWidget(window)
+    window.show()
+    try:
+        qtbot.waitUntil(lambda: window.snapshot is not None and not window.workers.pending)
+        window.navigate("parent")
+        qtbot.waitUntil(lambda: window.snapshot is not None and not window.workers.pending)
+        window.table.selectAll()
+        window.download_action.trigger()
+        qtbot.waitUntil(lambda: not window._preparing and not window.transfers.busy, timeout=30000)
+        assert not errors
+        tasks = list(window.transfers.tasks.values())
+        assert len(tasks) == 6
+        assert all(task.state == "완료" for task in tasks), [(t.error, t.result) for t in tasks]
+        assert (destination / "common.txt").read_bytes() == b"common"
+        folder = destination / "자료" / "nested"
+        assert (folder / "empty").is_dir()
+        for name in ("first", "second"):
+            assert (folder / f"{name}.bin").read_bytes() == name.encode()
+    finally:
+        window._shutdown_done = True
+        window.vfs.close()
+        window.transfers.close()
+        window.close()
+
+
 @pytest.mark.parametrize("cancel_transfer", [False, True], ids=["copy", "cancel-transfer"])
 def test_windows_folder_drop_downloads_virtual_files(
     native, qtbot, monkeypatch, tmp_path, cancel_transfer

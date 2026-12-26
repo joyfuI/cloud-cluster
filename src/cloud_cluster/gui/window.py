@@ -50,7 +50,14 @@ from ..domain import (
     Status,
     StepResult,
 )
-from ..operations import CopyIntent, ExpectedItem, MutationPlan, OperationEngine, local_endpoint
+from ..operations import (
+    CopyIntent,
+    ExpectedItem,
+    MutationPlan,
+    OperationEngine,
+    endpoint_key,
+    local_endpoint,
+)
 from ..replicas import choose_accounts, is_excluded, path_key, path_keys_overlap, validate_path
 from ..transfers import TransferManager
 from ..verification import VerificationStore
@@ -62,7 +69,7 @@ from .dialogs import (
     ReplicaDialog,
     SettingsDialog,
     confirm,
-    confirm_upload_overwrite,
+    confirm_overwrite,
     message,
     show_text,
 )
@@ -133,9 +140,9 @@ class MainWindow(QMainWindow):
         self._repair_progress = ""
         self._preparing, self._replica_busy, self._scan_busy = False, False, False
         self._scan_run = None
-        self._upload_context = None
+        self._preparation_context = None
         self._explorer_drag = False
-        self._replica_task_id = None
+        self._replica_task_ids = set()
         self._delete_targets = {}
         self._verification_targets = ()
         self._verification_reads = {}
@@ -387,15 +394,15 @@ class MainWindow(QMainWindow):
         dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
         dock.setMinimumHeight(160)
-        self.upload_progress = QLabel()
-        self.upload_progress.setTextFormat(Qt.TextFormat.PlainText)
-        self.upload_progress.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.cancel_upload_button = QPushButton("준비 취소")
-        self.cancel_upload_button.clicked.connect(self.cancel_upload_preparation)
-        self.statusBar().addPermanentWidget(self.upload_progress, 1)
-        self.statusBar().addPermanentWidget(self.cancel_upload_button)
-        self.upload_progress.hide()
-        self.cancel_upload_button.hide()
+        self.preparation_progress = QLabel()
+        self.preparation_progress.setTextFormat(Qt.TextFormat.PlainText)
+        self.preparation_progress.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.cancel_preparation_button = QPushButton("준비 취소")
+        self.cancel_preparation_button.clicked.connect(self.cancel_preparation)
+        self.statusBar().addPermanentWidget(self.preparation_progress, 1)
+        self.statusBar().addPermanentWidget(self.cancel_preparation_button)
+        self.preparation_progress.hide()
+        self.cancel_preparation_button.hide()
         self.capacity_label = QLabel()
         self.capacity_label.setTextFormat(Qt.TextFormat.PlainText)
         self.statusBar().addPermanentWidget(self.capacity_label)
@@ -496,8 +503,8 @@ class MainWindow(QMainWindow):
         )
 
     def endpoints_busy(self, endpoints):
-        requested = {(e.fs.casefold(), path_key(e.path)) for e in endpoints}
-        active = {(e.fs.casefold(), path_key(e.path)) for e in self.busy_endpoints()}
+        requested = {endpoint_key(e) for e in endpoints}
+        active = {endpoint_key(e) for e in self.busy_endpoints()}
         return any(
             fs == other_fs and path_keys_overlap(path, other)
             for fs, path in requested
@@ -581,7 +588,7 @@ class MainWindow(QMainWindow):
     def set_replica_busy(self, busy):
         self._replica_busy = busy
         if not busy:
-            self._replica_task_id = None
+            self._replica_task_ids.clear()
         self.update_command_buttons()
 
     def navigate(self, path, *, scope=None, history=True):
@@ -909,7 +916,9 @@ class MainWindow(QMainWindow):
         retry = None
         if builder is not None:
             def retry():
-                self.prepare(builder, require_confirmation=require_confirmation, upload=upload)
+                self.prepare(
+                    builder, require_confirmation=require_confirmation, batch="업로드" if upload else ""
+                )
 
         self._task_retries[task.id] = (retry, False, issue_keys)
         self._pending_plans[task.id] = plan
@@ -976,7 +985,7 @@ class MainWindow(QMainWindow):
             )
 
     def prepare(
-        self, builder, *, replica_request=False, require_confirmation=True, upload=False, enqueue=None
+        self, builder, *, replica_request=False, require_confirmation=True, batch="", enqueue=None
     ):
         if self._preparing:
             if replica_request:
@@ -990,11 +999,11 @@ class MainWindow(QMainWindow):
         self.update_command_buttons()
         context = None
         started = monotonic()
-        if upload:
-            self.upload_progress.setText("업로드 준비 중…")
-            self.upload_progress.show()
-            self.cancel_upload_button.setEnabled(True)
-            self.cancel_upload_button.show()
+        if batch:
+            self.preparation_progress.setText(f"{batch} 준비 중…")
+            self.preparation_progress.show()
+            self.cancel_preparation_button.setEnabled(True)
+            self.cancel_preparation_button.show()
         else:
             self.statusBar().showMessage("작업 범위와 최신 상태를 확인하는 중…")
 
@@ -1002,41 +1011,47 @@ class MainWindow(QMainWindow):
             if (
                 not self._closing
                 and context is not None
-                and context is self._upload_context
+                and context is self._preparation_context
                 and not context.cancelled.is_set()
             ):
-                self.upload_progress.setText(f"업로드 준비 중 · {value['detail']}")
+                self.preparation_progress.setText(f"{batch} 준비 중 · {value['detail']}")
 
-        def finish_upload():
-            if not upload:
+        def finish_preparation():
+            if not batch:
                 return False
-            self._upload_context = None
-            self.upload_progress.hide()
-            self.cancel_upload_button.hide()
+            self._preparation_context = None
+            self.preparation_progress.hide()
+            self.cancel_preparation_button.hide()
             cancelled = context is not None and context.cancelled.is_set()
             if cancelled and not self._closing:
-                self.statusBar().showMessage("업로드 준비를 취소했습니다.", 4000)
+                self.statusBar().showMessage(f"{batch} 준비를 취소했습니다.", 4000)
             return cancelled
 
         def ready(plan):
-            task = None
             elapsed_ms = (monotonic() - started) * 1000
             try:
-                if finish_upload() or self._closing:
+                if finish_preparation() or self._closing:
                     return
-                if upload:
-                    plan = self._confirm_upload_overwrites(plan)
+                if batch == "다운로드":
+                    plan = self.select_downloads(*plan)
+                    if plan is None:
+                        return
+                if batch:
+                    plan = self._confirm_overwrites(plan, batch)
                     if plan is None:
                         return
                     if not (plan.copies or plan.mkdirs):
-                        self.statusBar().showMessage("업로드할 항목이 없습니다.", 4000)
+                        self.statusBar().showMessage(f"{batch}할 항목이 없습니다.", 4000)
                         return
                 if self.endpoints_busy(plan.endpoints):
                     self.statusBar().showMessage("해당 경로의 작업이 끝난 뒤 다시 요청하세요.")
                     return
-                if upload:
-                    for queued in self.enqueue_uploads(plan):
-                        if context is not None:
+                if batch:
+                    submit = self.enqueue_uploads if batch == "업로드" else self.enqueue_downloads
+                    for queued in submit(plan):
+                        if replica_request:
+                            self._replica_task_ids.add(queued.id)
+                        if batch == "업로드" and context is not None:
                             logger.info(
                                 "upload prepared task=%s trace=%s elapsed_ms=%.0f",
                                 queued.id,
@@ -1060,19 +1075,19 @@ class MainWindow(QMainWindow):
                         require_confirmation=require_confirmation,
                     )
                     if replica_request:
-                        self._replica_task_id = task.id
+                        self._replica_task_ids.add(task.id)
             except Exception as error:
                 if not self._closing:
                     message(self, error)
             finally:
                 self._preparing = False
-                if replica_request and task is None:
+                if replica_request and not self._replica_task_ids:
                     self.set_replica_busy(False)
                 self.update_command_buttons()
 
         def failed(error):
             try:
-                if not finish_upload() and not self._closing:
+                if not finish_preparation() and not self._closing:
                     message(self, error)
             finally:
                 self._preparing = False
@@ -1081,17 +1096,17 @@ class MainWindow(QMainWindow):
                 self.update_command_buttons()
 
         try:
-            context = self.workers.submit(builder, ready, failed, progress if upload else None)
-            if upload:
-                self._upload_context = context
+            context = self.workers.submit(builder, ready, failed, progress if batch else None)
+            if batch:
+                self._preparation_context = context
         except Exception as error:
             failed(error)
 
-    def cancel_upload_preparation(self):
-        if self._upload_context is not None:
-            self._upload_context.cancelled.set()
-            self.cancel_upload_button.setEnabled(False)
-            self.upload_progress.setText("업로드 준비 취소 중…")
+    def cancel_preparation(self):
+        if self._preparation_context is not None:
+            self._preparation_context.cancelled.set()
+            self.cancel_preparation_button.setEnabled(False)
+            self.preparation_progress.setText("준비 취소 중…")
 
     def upload(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "파일 업로드")
@@ -1107,24 +1122,29 @@ class MainWindow(QMainWindow):
         paths = tuple(paths)
         self.prepare(
             lambda context: self.engine.plan_uploads(paths, folder, context),
-            upload=True,
+            batch="업로드",
         )
 
-    def _confirm_upload_overwrites(self, plan):
+    def _confirm_overwrites(self, plan, action):
+        def key_for(target):
+            return endpoint_key(target) if target.account_id == "local" else path_key(target.path)
+
         conflicts = {}
         for copy in plan.copies:
             if copy.previous is not None:
-                conflicts.setdefault(path_key(copy.target.path), []).append(copy.target)
+                conflicts.setdefault(key_for(copy.target), []).append(copy.target)
         keys = list(conflicts)
         details = [
             "\n".join(
-                f"{self.account_label(target.account_id)} · /{target.path}" for target in targets
+                str(Path(target.fs) / target.path) if target.account_id == "local"
+                else f"{self.account_label(target.account_id)} · /{target.path}"
+                for target in targets
             )
             for targets in conflicts.values()
         ]
         skipped = set()
         for index, key in enumerate(keys):
-            approved, apply_all = confirm_upload_overwrite(self, details, index)
+            approved, apply_all = confirm_overwrite(self, action, details, index)
             if self._closing:
                 return None
             if not approved:
@@ -1135,7 +1155,9 @@ class MainWindow(QMainWindow):
                 break
         if not skipped:
             return plan
-        copies = tuple(copy for copy in plan.copies if path_key(copy.target.path) not in skipped)
+        copies = tuple(copy for copy in plan.copies if key_for(copy.target) not in skipped)
+        if not plan.local_sources:
+            return replace(plan, copies=copies)
         local_sources = dict.fromkeys(
             str(Path(copy.source.endpoint.fs) / copy.source.endpoint.path) for copy in copies
         )
@@ -1148,7 +1170,17 @@ class MainWindow(QMainWindow):
             local_sources=tuple(local_sources),
         )
 
-    def choose_replica(self, entry, *, scope=None):
+    def download_counts(self):
+        return Counter(
+            copy.source.endpoint.account_id
+            for task_id, plan in self._pending_plans.items()
+            if (task := self.transfers.tasks.get(task_id)) is not None
+            and task.state in {"대기", "진행 중", "취소 요청"}
+            for copy in plan.copies
+            if copy.target.account_id == "local"
+        )
+
+    def choose_replica(self, entry, *, scope=None, downloads=None):
         scope = self.scope if scope is None else scope
         if scope:
             scoped = tuple(r for r in entry.replicas if r.account_id == scope)
@@ -1157,14 +1189,8 @@ class MainWindow(QMainWindow):
         if len(entry.replicas) == 1:
             return entry.replicas[0]
         if entry.assessment.status == Status.HEALTHY:
-            downloads = Counter(
-                copy.source.endpoint.account_id
-                for task_id, plan in self._pending_plans.items()
-                if (task := self.transfers.tasks.get(task_id)) is not None
-                and task.state in {"대기", "진행 중", "취소 요청"}
-                for copy in plan.copies
-                if copy.target.account_id == "local"
-            )
+            if downloads is None:
+                downloads = self.download_counts()
             replica = min(
                 entry.replicas,
                 key=lambda r: (
@@ -1307,17 +1333,83 @@ class MainWindow(QMainWindow):
 
     def download(self):
         entries = self.selected()
-        if len(entries) != 1 or entries[0].is_dir:
-            message(
-                self,
-                "다운로드할 파일 하나를 선택하세요. 여러 버전은 복제본 관리에서 개별 다운로드할 수 있습니다.",
-            )
+        if not entries:
+            message(self, "다운로드할 파일이나 폴더를 선택하세요.")
+            return
+        if len(entries) > 1 or entries[0].is_dir:
+            self.download_selection(self.selected_replicas(), self.scope)
             return
         replica = self.choose_replica(entries[0])
         if replica:
             self.download_replica(replica)
 
+    def download_selection(self, selected, scope, *, replica_request=False):
+        folder = QFileDialog.getExistingDirectory(self, "다운로드", self.settings.download_dir)
+        if not folder or self._closing:
+            if replica_request:
+                self.set_replica_busy(False)
+            return
+
+        def build(context):
+            files, folders = [], []
+            for entry, relative in self.vfs.download_entries(selected, scope, context):
+                context.describe(f"저장 위치 확인 · {relative}")
+                target = local_endpoint(Path(folder) / relative)
+                previous = self.engine.download_target(target, context, is_dir=entry.is_dir)
+                if entry.is_dir:
+                    if previous is None:
+                        folders.append(target)
+                else:
+                    files.append((entry, target, previous))
+            return files, folders
+
+        self.prepare(build, batch="다운로드", replica_request=replica_request)
+
+    def select_downloads(self, files, folders):
+        copies = []
+        downloads = self.download_counts()
+        for entry, target, previous in files:
+            # The user may have switched accounts since preparation started.
+            replica = self.choose_replica(entry, scope="", downloads=downloads)
+            if replica is None or self._closing:
+                return None
+            downloads[replica.account_id] += 1
+            source = ExpectedItem(self.engine.endpoint(replica), replica)
+            copies.append(CopyIntent(source, target, previous))
+        return MutationPlan("다운로드", tuple(copies), mkdirs=tuple(folders))
+
+    def enqueue_downloads(self, plan):
+        parents = {}
+        for directory in plan.mkdirs:
+            path = Path(directory.fs) / directory.path
+            mkdir = MutationPlan(f"다운로드 · {path}", mkdirs=(directory,))
+            task = self.enqueue_plan(
+                mkdir, lambda context, mkdir=mkdir: mkdir,
+                require_confirmation=False, after=parents.get(path.parent, ()),
+            )
+            parents[path] = (task.id,)
+            yield task
+        for copy in plan.copies:
+            source = copy.source.version
+            path = Path(copy.target.fs) / copy.target.path
+            yield self.enqueue_plan(
+                MutationPlan(f"다운로드 · /{source.path}", (copy,)),
+                partial(self.build_download, source, path),
+                require_confirmation=lambda plan: plan.copies[0].previous is not None,
+                after=parents.get(path.parent, ()),
+            )
+
+    def build_download(self, replica, path, context):
+        plan = self.engine.plan_download(replica, path, context)
+        if plan.copies[0].previous is None:
+            context.check()
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        return plan
+
     def download_replica(self, replica, *, destination=None, replica_request=False):
+        if replica.is_dir:
+            self.download_selection((replica,), replica.account_id, replica_request=replica_request)
+            return
         path = destination
         try:
             if path is None:
@@ -1328,15 +1420,9 @@ class MainWindow(QMainWindow):
                     options=QFileDialog.Option.DontConfirmOverwrite,
                 )
             if path:
-                def build(context):
-                    plan = self.engine.plan_download(replica, path, context)
-                    if destination is not None and plan.copies[0].previous is None:
-                        context.check()
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                    return plan
-
+                build = self.build_download if destination is not None else self.engine.plan_download
                 self.prepare(
-                    build,
+                    partial(build, replica, path),
                     replica_request=replica_request,
                     require_confirmation=lambda plan: plan.copies[0].previous is not None,
                 )
@@ -1850,7 +1936,7 @@ class MainWindow(QMainWindow):
                 message(parent, error)
         finally:
             self._delete_targets.pop(None, None)
-            if replica_request and self._replica_task_id is None:
+            if replica_request and not self._replica_task_ids:
                 self.set_replica_busy(False)
             else:
                 self.update_command_buttons()
@@ -1869,7 +1955,7 @@ class MainWindow(QMainWindow):
             queue="other",
         )
         if replica_request:
-            self._replica_task_id = task.id
+            self._replica_task_ids.add(task.id)
         targets = set(self.entry_endpoints(replicas))
         targets.update(self.engine.endpoint(replica) for replica in replicas)
         self._delete_targets[task.id] = targets, account_ids
@@ -2613,10 +2699,10 @@ class MainWindow(QMainWindow):
                     self._repair_tasks.remove(task.id)
                     if not self._releasing_task_rechecks:
                         self.refresh_repair_progress()
-                if task.id == self._replica_task_id:
-                    self.set_replica_busy(False)
-                else:
-                    self.update_command_buttons()
+                if task.id in self._replica_task_ids:
+                    self._replica_task_ids.remove(task.id)
+                    self._replica_busy = bool(self._replica_task_ids)
+                self.update_command_buttons()
                 logger.info("task ui released task=%s", task.id)
 
             # For a registered plan, these keys identify its remote write destinations.
@@ -2628,7 +2714,7 @@ class MainWindow(QMainWindow):
                 and not task.context.cancelled.is_set()
                 and not self._closing
             ):
-                if task.id == self._replica_task_id and task.id in self._delete_targets:
+                if task.id in self._replica_task_ids and task.id in self._delete_targets:
                     self.set_replica_busy(False)
                 self.recheck_issues(
                     keys,

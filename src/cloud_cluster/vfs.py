@@ -217,6 +217,55 @@ class VirtualFileSystem:
             path, listings, merge(listings, self.capabilities, self.accounts), monotonic()
         )
 
+    def download_entries(self, selected, scope, context):
+        if not selected:
+            raise ValueError("다운로드할 파일이나 폴더를 선택하세요.")
+        account = next((a for a in self.accounts if a.id == scope and a.enabled), None)
+        if scope and account is None:
+            raise ValueError("다운로드할 계정을 사용할 수 없습니다.")
+
+        def children(path):
+            context.check()
+            context.describe(f"폴더 조회 · /{path}")
+            if account:
+                if is_excluded(account, path):
+                    raise ValueError("제공업체 제외 경로는 사용할 수 없습니다.")
+                listing = self._list(account, path, context)
+                if listing.state == "ok":
+                    return merge((listing,), self.capabilities, (account,))
+            else:
+                snapshot = self.refresh(path, context)
+                if snapshot.complete and any(item.state == "ok" for item in snapshot.listings):
+                    return snapshot.entries
+            context.check()
+            raise ValueError(f"다운로드할 폴더의 목록을 확인할 수 없습니다. /{path}")
+
+        parent = validate_path(selected[0].path).rpartition("/")[0]
+        current = {entry.path: entry for entry in children(parent)}
+        roots = {}
+        for replica in selected:
+            entry = current.get(replica.path)
+            if entry is None or entry.is_dir != replica.is_dir:
+                raise ValueError(f"선택한 항목이 변경되었습니다. /{replica.path}")
+            roots[entry.path] = entry
+
+        pending = [parent]
+        while pending:
+            folder = pending.pop()
+            entries = roots.values() if folder == parent else children(folder)
+            for entry in entries:
+                context.check()
+                validate_path(entry.path)
+                if (
+                    entry.path.rpartition("/")[0] != folder
+                    or any(r.path != entry.path or r.is_dir != entry.is_dir for r in entry.replicas)
+                    or len({r.account_id for r in entry.replicas}) != len(entry.replicas)
+                ):
+                    raise ValueError(f"다운로드할 항목의 이름이나 종류가 충돌합니다. /{entry.path}")
+                yield entry, entry.path.removeprefix(parent + "/")
+                if entry.is_dir:
+                    pending.append(entry.path)
+
     def scan_folder(self, path, context=None):
         snapshot = self.refresh(path, context)
         issues = tuple(entry for entry in snapshot.entries if entry.assessment.status != Status.HEALTHY)

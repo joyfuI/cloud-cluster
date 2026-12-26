@@ -57,9 +57,9 @@ def confirm(parent, title, details, prompt="작업 범위와 영향을 확인하
     return dialog.exec() == QDialog.DialogCode.Accepted
 
 
-def confirm_upload_overwrite(parent, details, index):
+def confirm_overwrite(parent, action, details, index):
     dialog, edit, buttons = _confirmation_dialog(
-        parent, "업로드 덮어쓰기", details[index], "같은 경로의 파일을 덮어쓰시겠습니까?"
+        parent, f"{action} 덮어쓰기", details[index], "같은 경로의 파일을 덮어쓰시겠습니까?"
     )
     buttons.button(QDialogButtonBox.StandardButton.Ok).setText("덮어쓰기")
     buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("건너뛰기")

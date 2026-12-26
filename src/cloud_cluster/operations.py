@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import stat
 from collections import deque
 from concurrent.futures import as_completed
 from concurrent.futures.thread import ThreadPoolExecutor
@@ -144,6 +145,27 @@ def local_endpoint(path: Path) -> Endpoint:
     path = path.absolute()
     validate_path(path.name)
     return Endpoint(path.parent.as_posix(), path.name)
+
+
+def endpoint_key(endpoint):
+    if endpoint.account_id == "local":
+        return "local", path_key((Path(endpoint.fs) / endpoint.path).as_posix())
+    return endpoint.fs.casefold(), path_key(endpoint.path)
+
+
+def check_download_path(target):
+    path = Path(target.fs) / target.path
+    if os.name == "nt" and os.path.isreserved(target.path):
+        raise ValueError(f"Windows에서 사용할 수 없는 이름입니다. {target.path}")
+    for part in reversed((path, *path.parents)):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(info.st_mode) or part.is_junction():
+            raise ValueError(f"저장 경로에 심볼릭 링크나 정션이 있습니다. {part}")
+        if part != path and not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"폴더를 만들 위치에 파일이 있습니다. {part}")
 
 
 @contextmanager
@@ -458,10 +480,19 @@ class OperationEngine:
     def plan_download(self, replica, local_file, context=None):
         target = local_endpoint(Path(local_file))
         source = self.expected(self.endpoint(replica), context)
-        previous = self.inspect(target, context)
-        if previous is not None and previous.is_dir:
-            raise ValueError("대상에 같은 이름의 폴더가 있습니다.")
+        if source.version.is_dir:
+            raise ValueError("다운로드할 파일이 폴더로 변경되었습니다.")
+        previous = self.download_target(target, context, is_dir=False)
         return MutationPlan("다운로드", (CopyIntent(source, target, previous),))
+
+    def download_target(self, target, context, *, is_dir):
+        check_download_path(target)
+        previous = self.inspect(target, context)
+        if previous is not None and previous.is_dir != is_dir:
+            raise ValueError(
+                f"저장 위치에서 파일과 폴더 이름이 충돌합니다. {Path(target.fs) / target.path}"
+            )
+        return previous
 
     def plan_replicate(self, replica, target_account, context=None):
         if (
@@ -736,7 +767,7 @@ class OperationEngine:
 
     @contextmanager
     def _claim(self, plan):
-        keys = {(e.fs.casefold(), path_key(e.path)) for e in plan.endpoints}
+        keys = {endpoint_key(e) for e in plan.endpoints}
         with self._guard:
             if any(
                 fs == other_fs and path_keys_overlap(path, other)
@@ -778,6 +809,8 @@ class OperationEngine:
         return right, digest
 
     def _check_copy_target(self, copy, context, *, directories=None):
+        if copy.target.account_id == "local":
+            check_download_path(copy.target)
         current = self.inspect(copy.target, context, directories=directories)
         if (None if current is None else current.fingerprint) != (
             None if copy.previous is None else copy.previous.fingerprint
@@ -1008,6 +1041,8 @@ class OperationEngine:
             self.assert_expected(item, context, directories=directories)
         for index, directory in enumerate(plan.mkdirs, 1):
             self._describe(context, f"폴더 생성 전 확인 · {index}/{len(plan.mkdirs)}", directory)
+            if directory.account_id == "local":
+                check_download_path(directory)
             current = self.inspect(directory, context, directories=directories)
             if current is not None and not current.is_dir:
                 raise BackendError(ErrorKind.CHANGED, "폴더 생성 위치에 파일이 생겼습니다.")
@@ -1038,7 +1073,11 @@ class OperationEngine:
             for index, directory in enumerate(plan.mkdirs, 1):
                 try:
                     self._describe(context, f"폴더 생성 · {index}/{len(plan.mkdirs)}", directory)
-                    self.backend.mkdir(directory, context)
+                    if directory.account_id == "local":
+                        context.check()
+                        (Path(directory.fs) / directory.path).mkdir(parents=True, exist_ok=True)
+                    else:
+                        self.backend.mkdir(directory, context)
                     results.append(
                         StepResult(directory.account_id, directory.path, "폴더 생성", "ok")
                     )

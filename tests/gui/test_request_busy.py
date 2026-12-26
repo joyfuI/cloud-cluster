@@ -256,7 +256,7 @@ def test_download_other_file_while_verification_is_rechecking(requests, monkeypa
     task, _ = requests.queued[-1]
     assert window._pending_plans[task.id].copies[0].source.endpoint.path == y.path
     complete(requests.pending[1])
-    assert not window._verification_targets and window._replica_task_id == task.id
+    assert not window._verification_targets and window._replica_task_ids == {task.id}
 
 
 def test_download_auto_source_balances_active_tasks_and_rotates_ties(requests, monkeypatch, tmp_path):
@@ -288,6 +288,146 @@ def test_download_auto_source_balances_active_tasks_and_rotates_ties(requests, m
     assert queued is not None
     assert window._pending_plans[queued.id].copies[0].source.endpoint.account_id == b.account_id
     assert not requests.errors
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_multi_download_confirms_only_collisions_and_retries_one_file(
+    requests, monkeypatch, backend, tmp_path, overwrite
+):
+    window = requests.window
+    window.table.selectAll()
+    backend.put(tmp_path.as_posix(), "x", b"old")
+    monkeypatch.setattr(window_module.QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path))
+    monkeypatch.setattr(
+        window_module.QInputDialog, "getItem", lambda *a, **kw: (a[3][-1], True)
+    )
+
+    def choose(dialog):
+        assert dialog.windowTitle() == "다운로드 덮어쓰기"
+        assert dialog.findChild(QTextEdit).toPlainText() == str(tmp_path / "x")
+        return QDialog.DialogCode.Accepted if overwrite else QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", choose)
+    window.download_action.trigger()
+    complete(requests.pending[0])
+    assert not requests.errors and not requests.prompts
+    names = ["x", "y"] if overwrite else ["y"]
+    assert [task.label for task, _ in requests.queued] == [f"다운로드 · /{name}" for name in names]
+    backend.put(tmp_path.as_posix(), "y", b"external")
+    for task, run in requests.queued:
+        assert window._pending_plans[task.id].copies[0].source.endpoint.account_id == "b"
+        task.result = run(task.context)
+        task.state = task.result.outcome
+        window.update_task(task)
+    assert backend.nodes[tmp_path.as_posix(), "x"].data == (b"same" if overwrite else b"old")
+    assert backend.nodes[tmp_path.as_posix(), "y"].data == b"external"
+    assert task.state == "실패 / 결과 확인 필요"
+    window.retry_task(task)
+    complete(requests.pending[1])
+    assert requests.prompts == ["다운로드"]
+    retry, run = requests.queued[-1]
+    assert len(requests.queued) == len(names) + 1
+    assert run(retry.context).outcome == "완료"
+    assert backend.nodes[tmp_path.as_posix(), "y"].data == b"same"
+
+
+@pytest.mark.parametrize("replica_request", [False, True])
+def test_folder_download_keeps_selected_account_and_tracks_all_tasks(
+    requests, monkeypatch, backend, accounts, tmp_path, replica_request
+):
+    window = requests.window
+    a, b, _ = accounts
+    backend.put(a.fs, "folder/one", b"one")
+    backend.put(b.fs, "folder/two", b"two")
+    folder = window.vfs.refresh("").entries[0]
+    backend.failures["list", b.fs, "folder"] = BackendError(ErrorKind.NETWORK)
+    monkeypatch.setattr(window_module.QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path))
+    if replica_request:
+        window.replica_action("download", folder.replicas[0])
+    else:
+        window.scope = a.id
+        monkeypatch.setattr(window, "selected", lambda: [folder])
+        window.download()
+    window.scope = b.id
+    backend.calls.clear()
+    complete(requests.pending[0])
+    assert not requests.errors and not requests.prompts and len(requests.queued) == 2
+    assert not any(fs == b.fs for _, fs, _ in backend.calls)
+    for task, run in requests.queued:
+        assert window._replica_busy == replica_request
+        task.result = run(task.context)
+        task.state = task.result.outcome
+        assert task.state == "완료"
+        window.update_task(task)
+    assert not window._replica_busy and not window._pending_plans
+    assert backend.nodes[(tmp_path / "folder").as_posix(), "one"].data == b"one"
+
+
+@pytest.mark.parametrize("problem", ["incomplete", "duplicate", "kind", "invalid", "cancel"])
+def test_download_preparation_aborts_before_writes(
+    requests, monkeypatch, backend, accounts, tmp_path, problem
+):
+    window = requests.window
+    a, b, _ = accounts
+    backend.put(a.fs, "folder/file", b"one")
+    backend.put(b.fs, "folder/file", b"one")
+    folder = window.vfs.refresh("").entries[0]
+    window.vfs.refresh("folder")
+    if problem == "incomplete":
+        backend.failures["list", b.fs, "folder"] = BackendError(ErrorKind.NETWORK)
+    elif problem == "duplicate":
+        backend.put(a.fs, "folder/FILE", b"another")
+    elif problem == "kind":
+        backend.put(b.fs, "folder/file", None)
+    elif problem == "invalid":
+        backend.put(b.fs, "folder/../escape", b"invalid")
+    monkeypatch.setattr(window_module.QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path))
+    monkeypatch.setattr(window, "selected", lambda: [folder])
+    window.download()
+    build, done, failed, context = requests.pending[0]
+    if problem == "cancel":
+        result = build(context)
+        assert "다운로드 준비 중" in window.preparation_progress.text()
+        window.cancel_preparation_button.click()
+        done(result)
+        assert not requests.errors
+    else:
+        with pytest.raises(ValueError) as error:
+            build(context)
+        failed(str(error.value))
+        assert requests.errors
+    assert not requests.queued and not window._preparing and not (tmp_path / "folder").exists()
+
+
+def test_download_distinguishes_same_name_in_separate_folders_and_checks_parent_again(
+    requests, monkeypatch, backend, accounts, tmp_path
+):
+    window = requests.window
+    for name in ("first", "second"):
+        backend.put(accounts[0].fs, f"{name}/same", b"new")
+        folder = tmp_path / name
+        folder.mkdir()
+        backend.put(tmp_path.as_posix(), name, None)
+        backend.put(folder.as_posix(), "same", b"old")
+    folders = [e for e in window.vfs.refresh("").entries if e.is_dir]
+    monkeypatch.setattr(window, "selected", lambda: folders)
+    monkeypatch.setattr(window_module.QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path))
+
+    def choose(parent, action, details, index):
+        assert action == "다운로드"
+        assert set(details) == {str(tmp_path / name / "same") for name in ("first", "second")}
+        return details[index] == str(tmp_path / "first" / "same"), False
+
+    monkeypatch.setattr(window_module, "confirm_overwrite", choose)
+    window.download()
+    complete(requests.pending[0])
+    ((task, run),) = requests.queued
+    assert task.label == "다운로드 · /first/same"
+    assert window.endpoints_busy((Endpoint(tmp_path.as_posix(), "first"),))
+    monkeypatch.setattr(type(tmp_path), "is_junction", lambda path: path == tmp_path / "first")
+    result = run(task.context)
+    assert result.outcome == "실패 / 결과 확인 필요" and "정션" in result.steps[-1].message
+    assert not any(call[0] == "copy" for call in backend.calls)
 
 
 @pytest.mark.parametrize("entry_point", ["replica", "button", "double_click"])
@@ -420,7 +560,7 @@ def test_replica_actions_block_repeats_until_their_own_task_and_recheck_finish(
         if action == "replicate":
             complete(requests.pending[0])
         complete(requests.pending[-1])
-    assert len(requests.queued) == 1 and window._replica_task_id == requests.queued[0][0].id
+    assert len(requests.queued) == 1 and window._replica_task_ids == {requests.queued[0][0].id}
     window.manage_replicas(requests.entries)
     assert not any(button.isEnabled() for button in window.replica_dialog.action_buttons.values())
     window.replica_action(action, replica)
@@ -1338,24 +1478,24 @@ def test_upload_preparation_progress_and_cancel_ignore_late_result(
 
     window.upload_paths([source], "")
     build, done, failed, context = requests.pending[0]
-    assert window.upload_progress.isVisible() and window.cancel_upload_button.isEnabled()
+    assert window.preparation_progress.isVisible() and window.cancel_preparation_button.isEnabled()
     context.describe("대상 확인 · 응답 대기: a, b")
     window.statusBar().showMessage("다른 폴더의 목록을 조회하는 중…")
-    assert window.upload_progress.isVisible() and "a, b" in window.upload_progress.text()
+    assert window.preparation_progress.isVisible() and "a, b" in window.preparation_progress.text()
     plan = build(context) if result == "ready" else None
 
-    window.cancel_upload_button.click()
+    window.cancel_preparation_button.click()
     context.describe("늦게 도착한 조회 진행")
     assert context.cancelled.is_set() and window._preparing
-    assert not window.cancel_upload_button.isEnabled()
-    assert "준비 취소 중" in window.upload_progress.text()
+    assert not window.cancel_preparation_button.isEnabled()
+    assert "준비 취소 중" in window.preparation_progress.text()
     if result == "ready":
         done(plan)
     else:
         failed("취소됨")
 
     assert not window._preparing and window.upload_action.isEnabled()
-    assert not window.upload_progress.isVisible() and not window.cancel_upload_button.isVisible()
+    assert not window.preparation_progress.isVisible() and not window.cancel_preparation_button.isVisible()
     assert not requests.queued and not requests.prompts and not requests.errors
 
 
