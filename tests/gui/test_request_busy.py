@@ -163,6 +163,72 @@ def test_internal_drag_between_folder_tree_and_file_list(
     assert requests.queued
 
 
+@pytest.mark.parametrize("case", ["internal", "cancel", "incomplete", "long_path", "scoped"])
+def test_folder_drag_expands_only_on_external_copy_release(
+    requests, qtbot, monkeypatch, backend, accounts, case
+):
+    from cloud_cluster.gui import windows_drag as shell
+    from cloud_cluster.gui.file_table import INTERNAL_MIME
+
+    window = requests.window
+    a, b, _ = accounts
+    backend.put(a.fs, "folder/a.txt", b"one")
+    backend.put(b.fs, "folder/b.txt", b"two")
+    if case == "long_path":
+        backend.put(a.fs, "folder/" + "z" * 253, b"long")
+    folder = window.vfs.refresh("").entries[0]
+    backend.calls.clear()
+    backend.failures["list", b.fs, "folder"] = BackendError(ErrorKind.NETWORK)
+    if case == "long_path":
+        backend.failures.clear()
+    if case == "scoped":
+        window.scope = a.id
+    if case == "cancel":
+        def interrupt(selected, scope, context):
+            context.wait(10)
+            raise AssertionError("Expected cancellation")
+
+        monkeypatch.setattr(window.vfs, "download_entries", interrupt)
+        wait = window.wait_for_dragged_file
+
+        def cancel(task):
+            window.cancel_task(task)
+            return wait(task)
+
+        monkeypatch.setattr(window, "wait_for_dragged_file", cancel)
+
+    def perform(data, source, allowed, result):
+        drag = shell._live[data]
+        assert json.loads(drag._globals[shell._register(INTERNAL_MIME)]) == ["folder"]
+        drag._local = case == "internal"
+        drag._feedback(source, shell.MOVE if drag._local else shell.COPY)
+        assert drag._continue_drag(source, False, shell.LEFT_BUTTON) == shell.S_OK
+        assert not backend.calls
+        window.scope = b.id
+        decision = drag._continue_drag(source, False, 0)
+        if case == "internal":
+            assert decision == shell.DROP and not backend.calls and not window.transfers.tasks
+        elif case == "scoped":
+            assert decision == shell.DROP and drag._is_dir == [True, False]
+            assert not any(fs == b.fs for _, fs, _ in backend.calls)
+            assert drag._get_file(0, None) == shell.E_FAIL
+        else:
+            assert decision == shell.CANCEL
+            assert not drag._released
+        return decision
+
+    monkeypatch.setattr(window.transfers, "submit", requests.submit_transfer)
+    monkeypatch.setattr(QApplication, "platformName", lambda: "windows")
+    monkeypatch.setattr(shell, "_do_drag_drop", perform)
+    assert window.start_download_drag([folder])
+    assert not window._explorer_drag and not requests.prompts
+    qtbot.waitUntil(lambda: not window._pending_plans)
+    if case != "internal":
+        (lookup,) = window.transfers.tasks.values()
+        assert lookup.state == {"cancel": "취소됨", "scoped": "완료"}.get(case, "실패")
+    assert not any(op == "copy" for op, _, _ in backend.calls)
+
+
 def test_folder_tree_accepts_local_upload_to_unified_root_only_on_valid_rows(requests, monkeypatch):
     window = requests.window
     tree, model = window.tree, window.tree_model
@@ -270,8 +336,7 @@ def test_download_auto_source_balances_active_tasks_and_rotates_ties(requests, m
     assert window.choose_replica(healthy) == a
 
     window._explorer_drag = True
-    task = window.enqueue_dragged_file(x, b.account_id, tmp_path / x.name)
-    assert task is not None
+    task = dict(window.enqueue_dragged_files([x], b.account_id, [tmp_path / x.name]))[0]
     assert window.choose_replica(healthy, scope=b.account_id) == b
     for state in ("대기", "진행 중", "취소 요청"):
         task.state = state
@@ -284,8 +349,7 @@ def test_download_auto_source_balances_active_tasks_and_rotates_ties(requests, m
     task.state = "완료"
     # The transfer can finish before the UI releases its plan.
     assert task.id in window._pending_plans
-    queued = window.enqueue_dragged_file(healthy, "", tmp_path / healthy.name)
-    assert queued is not None
+    queued = dict(window.enqueue_dragged_files([healthy], "", [tmp_path / healthy.name]))[0]
     assert window._pending_plans[queued.id].copies[0].source.endpoint.account_id == b.account_id
     assert not requests.errors
 

@@ -140,9 +140,9 @@ def test_native_batch_download_preserves_merged_tree(native, qtbot, monkeypatch,
         window.close()
 
 
-@pytest.mark.parametrize("cancel_transfer", [False, True], ids=["copy", "cancel-transfer"])
+@pytest.mark.parametrize("mode", ["copy", "cancel-transfer", "mixed", "empty", "tree"])
 def test_windows_folder_drop_downloads_virtual_files(
-    native, qtbot, monkeypatch, tmp_path, cancel_transfer
+    native, qtbot, monkeypatch, tmp_path, mode
 ):
     from ctypes import POINTER, WINFUNCTYPE, WinDLL, byref, c_long, c_void_p, cast
     from ctypes.wintypes import BOOL, DWORD, LPCWSTR, POINT, ULONG
@@ -164,6 +164,13 @@ def test_windows_folder_drop_downloads_virtual_files(
     source.mkdir()
     destination.mkdir()
     contents = {"한글.txt": b"hello Windows", "empty.txt": b""}
+    if mode in {"tree", "empty"}:
+        contents = {}
+    if mode in {"mixed", "tree"}:
+        contents["폴더/nested/한글.txt"] = b"nested"
+        (source / "폴더" / "nested").mkdir(parents=True)
+    if mode in {"mixed", "empty", "tree"}:
+        (source / "폴더" / "비어 있음").mkdir(parents=True)
     for name, data in contents.items():
         (source / name).write_bytes(data)
     account = CloudAccount("source", "cc_local_test", "local", source.as_posix())
@@ -199,7 +206,7 @@ def test_windows_folder_drop_downloads_virtual_files(
     monkeypatch.setattr(window_module, "confirm", record_confirmation)
     monkeypatch.setattr(windows_drag, "_open_stream", observe_stream)
     monkeypatch.setattr(windows_drag.FileDrag, "_get_file", observe_file)
-    if cancel_transfer:
+    if mode == "cancel-transfer":
         wait_for_file = window.wait_for_dragged_file
 
         def execute(plan, context, *, approved):
@@ -256,14 +263,22 @@ def test_windows_folder_drop_downloads_virtual_files(
                 return DROP
 
             monkeypatch.setattr(windows_drag, "_do_drag_drop", perform)
-            table = window.table
-            table.selectAll()
-            assert len(table.selectionModel().selectedRows()) == len(contents)
-            origin = table.visualRect(window.proxy.index(0, 0)).topLeft() + QPoint(8, 8)
+            if mode == "tree":
+                view = window.tree
+                root = window.tree_model.index(0, 0)
+                view.expand(root)
+                index = window.tree_model.index(0, 0, root)
+                assert window.tree_model.node(index).path == "폴더"
+            else:
+                view = window.table
+                view.selectAll()
+                assert len(view.selectionModel().selectedRows()) == len(list(source.iterdir()))
+                index = window.proxy.index(0, 0)
+            origin = view.visualRect(index).topLeft() + QPoint(8, 8)
             moved = origin + QPoint(0, 35)
-            qtbot.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=origin)
-            qtbot.mouseMove(table.viewport(), moved)
-            qtbot.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton, pos=moved)
+            qtbot.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=origin)
+            qtbot.mouseMove(view.viewport(), moved)
+            qtbot.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=moved)
             assert drag_started
             qtbot.waitUntil(lambda: not window._explorer_drag, timeout=10000)
 
@@ -271,17 +286,29 @@ def test_windows_folder_drop_downloads_virtual_files(
         assert not prompts and not window.transfers.tasks and not list(destination.iterdir())
         drop(cancel=False)
         assert not prompts
-        if cancel_transfer:
+        if mode == "cancel-transfer":
             assert set(file_results) == {0x80270000}  # COPYENGINE_E_USER_CANCELLED
             assert not jobs_at_first_stream and not list(destination.iterdir())
             qtbot.waitUntil(lambda: not window.transfers.busy)
             assert [task.state for task in window.transfers.tasks.values()] == ["취소됨"] * len(contents)
         else:
-            assert set(jobs_at_first_stream) == {f"다운로드 · /{name}" for name in contents}
-            assert {path.name: path.read_bytes() for path in destination.iterdir()} == contents
+            expected = {f"다운로드 · /{name}" for name in contents}
+            if mode in {"mixed", "tree"}:
+                expected.add("다운로드 · 폴더 조회")
+            assert set(jobs_at_first_stream) == expected
+            assert {
+                path.relative_to(destination).as_posix(): path.read_bytes()
+                for path in destination.rglob("*") if path.is_file()
+            } == contents
+            if mode in {"mixed", "empty", "tree"}:
+                assert (destination / "폴더" / "비어 있음").is_dir()
             assert all(task.state == "완료" for task in window.transfers.tasks.values())
-        assert {path.name: path.read_bytes() for path in source.iterdir()} == contents
-        qtbot.waitUntil(lambda: not any(tmp_path.glob("cloud-cluster-drag-*")))
+        assert {
+            path.relative_to(source).as_posix(): path.read_bytes()
+            for path in source.rglob("*") if path.is_file()
+        } == contents
+        qtbot.waitUntil(lambda: not windows_drag._live and not window._pending_plans)
+        assert not any(tmp_path.glob("cloud-cluster-drag-*"))
     finally:
         if target:
             method(target, 2, ULONG)(target)
@@ -328,7 +355,7 @@ def test_overlapping_windows_file_requests_stage_distinct_files(monkeypatch, tmp
     drag = windows_drag.FileDrag(
         INTERNAL_MIME,
         b"[]",
-        [("one.txt", 1), ("two.txt", 1)],
+        [windows_drag.file_descriptor(name, 1) for name in ("one.txt", "two.txt")],
         stage,
         lambda: None,
     )

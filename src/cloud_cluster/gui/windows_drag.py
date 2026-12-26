@@ -1,5 +1,6 @@
 """Windows Shell virtual files backed by temporary, verified downloads."""
 
+import os
 from ctypes import (
     POINTER,
     WINFUNCTYPE,
@@ -22,6 +23,7 @@ from uuid import UUID
 
 from ..diagnostics import error_summary, logger
 from ..domain import BackendError, ErrorKind
+from ..replicas import validate_path
 
 S_OK, E_NOINTERFACE, E_NOTIMPL, E_FAIL = 0, 0x80004002, 0x80004001, 0x80004005
 COPYENGINE_E_USER_CANCELLED = 0x80270000
@@ -91,9 +93,26 @@ _set_cursor = _bind(_user, "SetCursor", c_void_p, c_void_p)
 _live = {}
 
 
+def file_descriptor(name, size, *, is_dir=False):
+    encoded = validate_path(name).replace("/", "\\").encode("utf-16-le")
+    # cFileName holds 260 UTF-16 code units including the terminating NUL.
+    if os.path.isreserved(name) or len(encoded) >= 520:
+        raise ValueError(f"탐색기로 전달할 수 없는 경로입니다. {name}")
+    if is_dir or type(size) is not int or not 0 <= size < 2**64:
+        size = None
+    return is_dir, _FILE_DESCRIPTOR.pack(
+        0x80000004 | (0x40 if size is not None else 0),  # UNICODE, ATTRIBUTES, FILESIZE
+        0x10 if is_dir else 0x80,  # FILE_ATTRIBUTE_DIRECTORY or NORMAL
+        (size or 0) >> 32,
+        (size or 0) & 0xFFFFFFFF,
+        encoded,
+    )
+
+
 class FileDrag:
-    def __init__(self, internal_mime, payload, files, stage, finished):
+    def __init__(self, internal_mime, payload, files, stage, finished, *, expand=None):
         self._stage, self._finished = stage, finished
+        self._expand = expand
         self._paths = None
         self._wait_for_file = None
         self._temp = None
@@ -102,25 +121,15 @@ class FileDrag:
         self._effect = 0
         self._refs = 1
         self._interfaces, self._tables = {}, []
-        self._file_count = len(files)
+        self._descriptor = _register("FileGroupDescriptorW")
         self._contents = _register("FileContents")
         self._in_drag = _register("InShellDragLoop")
         self._globals = {
             _register(internal_mime): payload,
-            _register("FileGroupDescriptorW"): pack("<I", len(files))
-            + b"".join(
-                _FILE_DESCRIPTOR.pack(
-                    0x80000004 | (0x40 if size is not None else 0),  # UNICODE, ATTRIBUTES, FILESIZE
-                    0x80,  # FILE_ATTRIBUTE_NORMAL
-                    (size or 0) >> 32,
-                    (size or 0) & 0xFFFFFFFF,
-                    name.encode("utf-16-le"),
-                )
-                for name, size in files
-            ),
             _register("Preferred DropEffect"): pack("<I", COPY),
             self._in_drag: b"",
         }
+        self._set_files(files)
         self._effect_formats = {
             _register(name)
             for name in ("Performed DropEffect", "Logical Performed DropEffect", "Paste Succeeded")
@@ -164,6 +173,13 @@ class FileDrag:
             (self._end_operation, c_long, c_void_p, DWORD),
         )
         _live[self.data] = self
+
+    def _set_files(self, files):
+        # Directory descriptors occupy a Shell index but have no FileContents stream.
+        self._is_dir = [is_dir for is_dir, _ in files]
+        self._globals[self._descriptor] = pack("<I", len(files)) + b"".join(
+            descriptor for _, descriptor in files
+        )
 
     def _interface(self, iid, *methods):
         callbacks = (
@@ -210,7 +226,7 @@ class FileDrag:
         if request.aspect != CONTENT:
             return DV_E_DVASPECT
         if request.id == self._contents:
-            if not 0 <= request.index < self._file_count:
+            if not 0 <= request.index < len(self._is_dir):
                 return DV_E_LINDEX
             return S_OK if request.medium & ISTREAM else DV_E_TYMED
         if request.id in self._globals:
@@ -241,7 +257,7 @@ class FileDrag:
         return S_OK
 
     def _get_file(self, index, medium):
-        if not self._released or self._local:
+        if not self._released or self._local or self._is_dir[index]:
             return E_FAIL
         try:
             if self._paths is None:
@@ -250,7 +266,7 @@ class FileDrag:
                 self._paths = ()
                 self._temp = TemporaryDirectory(prefix="cloud-cluster-drag-")
                 directory = Path(self._temp.name)
-                self._paths = tuple(directory / str(i) for i in range(self._file_count))
+                self._paths = tuple(directory / str(i) for i in range(len(self._is_dir)))
                 self._wait_for_file = self._stage(self._paths, self._hold_staging)
             if self._wait_for_file is None or not self._wait_for_file(index):
                 return E_FAIL
@@ -314,6 +330,17 @@ class FileDrag:
             return S_OK
         if not self._local and not self._effect & COPY:
             return CANCEL
+        if not self._local and self._expand:
+            try:
+                files = self._expand()
+                if not files:
+                    return CANCEL
+                self._set_files(files)
+                self._expand = None
+            except Exception as error:
+                if not isinstance(error, BackendError) or error.kind != ErrorKind.CANCELLED:
+                    logger.error("drag preparation failed error=%s", error_summary(error))
+                return CANCEL
         self._released = True
         return DROP
 

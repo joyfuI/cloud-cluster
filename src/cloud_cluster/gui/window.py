@@ -295,7 +295,7 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("도움말")
         help_menu.addAction(self._action("오픈소스 라이선스", self.show_licenses))
         splitter = QSplitter()
-        self.tree = FolderTreeView()
+        self.tree = FolderTreeView(self.start_download_drag)
         self.tree.setStyleSheet(ROW_SELECTION_STYLE)
         self.tree.setHeaderHidden(True)
         self.tree.setMinimumWidth(190)
@@ -1214,41 +1214,54 @@ class MainWindow(QMainWindow):
         )
         return entry.replicas[labels.index(value)] if ok else None
 
-    def start_download_drag(self, entries):
+    def start_download_drag(self, entries, *, scope=None):
         if (
             QApplication.platformName() != "windows"
             or self.engine is None
             or self._closing
             or self._explorer_drag
-            or any(entry.is_dir for entry in entries)
         ):
             return False
-        names = [entry.name for entry in entries]
-        try:
-            for entry, name in zip(entries, names, strict=True):
-                validate_path(entry.path)
-                validate_path(name)
-        except ValueError:
-            return False
-        if len({path_key(name) for name in names}) != len(names):
+        if len({path_key(entry.name) for entry in entries}) != len(entries):
             return False
 
-        from .windows_drag import FileDrag
+        from .windows_drag import FileDrag, file_descriptor
 
-        scope = self.scope
-        files = []
-        for entry, name in zip(entries, names, strict=True):
+        scope = self.scope if scope is None else scope
+        items = list(entries)
+        tasks = {}
+
+        def descriptor(entry, name):
+            validate_path(entry.path)
             sizes = {replica.size for replica in entry.replicas}
             size = sizes.pop() if len(sizes) == 1 else None
-            files.append((name, size if type(size) is int and 0 <= size < 2**64 else None))
+            return file_descriptor(name, size, is_dir=entry.is_dir)
 
-        tasks = {}
+        def expand():
+            if self._closing or self._preparing:
+                return None
+            selected = [
+                r for entry in entries for r in entry.replicas if not scope or r.account_id == scope
+            ]
+            # Keep individually dragged files pinned to their original versions.
+            originals = {entry.path: entry for entry in entries if not entry.is_dir}
+            descriptors = []
+
+            def collect(context):
+                items.clear()
+                for entry, name in self.vfs.download_entries(selected, scope, context):
+                    entry = originals.get(entry.path, entry)
+                    descriptors.append(descriptor(entry, name))
+                    items.append(entry)
+
+            lookup = self.enqueue_plan(MutationPlan("다운로드 · 폴더 조회"), None, execute=collect)
+            if not self.wait_for_dragged_file(lookup):
+                return None
+            return descriptors
 
         def stage(paths, hold):
             try:
-                for index, (entry, target) in enumerate(zip(entries, paths, strict=True)):
-                    if task := self.enqueue_dragged_file(entry, scope, target):
-                        tasks[index] = task
+                tasks.update(self.enqueue_dragged_files(items, scope, paths))
             finally:
                 if tasks:
                     release = hold()
@@ -1273,13 +1286,17 @@ class MainWindow(QMainWindow):
             if not self._closing:
                 self.update_configuration_buttons()
 
-        drag = FileDrag(
-            INTERNAL_MIME,
-            json.dumps([entry.path for entry in entries]).encode(),
-            files,
-            stage,
-            finished,
-        )
+        try:
+            drag = FileDrag(
+                INTERNAL_MIME,
+                json.dumps([entry.path for entry in entries]).encode(),
+                [descriptor(entry, entry.name) for entry in entries],
+                stage,
+                finished,
+                expand=expand if any(entry.is_dir for entry in entries) else None,
+            )
+        except ValueError:
+            return False
         self._explorer_drag = True
         self.update_configuration_buttons()
         try:
@@ -1288,24 +1305,28 @@ class MainWindow(QMainWindow):
             message(self, error)
         return True
 
-    def enqueue_dragged_file(self, entry, scope, target):
+    def enqueue_dragged_files(self, entries, scope, paths):
         if self._closing or self._preparing or not self._explorer_drag:
-            return None
-        replica = self.choose_replica(entry, scope=scope)
-        if replica is None or replica.is_dir or self._closing or not self._explorer_drag:
-            return None
+            raise BackendError(ErrorKind.CANCELLED)
+        self._preparing = True
         try:
-            endpoint = self.engine.endpoint(replica)
-            if self.endpoints_busy((endpoint,)):
+            indices = [i for i, entry in enumerate(entries) if not entry.is_dir]
+            files = ((entries[i], local_endpoint(paths[i]), None) for i in indices)
+            plan = self.select_downloads(files, (), scope=scope)
+            if plan is None or not self._explorer_drag:
+                raise BackendError(ErrorKind.CANCELLED)
+            if self.endpoints_busy(plan.endpoints):
                 raise ValueError("해당 경로의 작업이 끝난 뒤 다시 요청하세요.")
-            plan = MutationPlan(
-                f"다운로드 · /{replica.path}",
-                (CopyIntent(ExpectedItem(endpoint, replica), local_endpoint(target), None),),
-            )
-            return self.enqueue_plan(plan, None)
+            for index, copy in zip(indices, plan.copies, strict=True):
+                label = f"다운로드 · /{copy.source.endpoint.path}"
+                yield index, self.enqueue_plan(MutationPlan(label, (copy,)), None)
         except (ValueError, BackendError, OSError, RuntimeError, StopIteration) as error:
+            if isinstance(error, BackendError) and error.kind == ErrorKind.CANCELLED:
+                raise
             message(self, str(error) or "계정 목록이 바뀌었습니다. 목록을 새로고침하세요.")
-            return None
+        finally:
+            self._preparing = False
+            self.update_command_buttons()
 
     def wait_for_dragged_file(self, task):
         if self._closing:
@@ -1365,13 +1386,13 @@ class MainWindow(QMainWindow):
 
         self.prepare(build, batch="다운로드", replica_request=replica_request)
 
-    def select_downloads(self, files, folders):
+    def select_downloads(self, files, folders, *, scope=""):
         copies = []
         downloads = self.download_counts()
         for entry, target, previous in files:
             # The user may have switched accounts since preparation started.
-            replica = self.choose_replica(entry, scope="", downloads=downloads)
-            if replica is None or self._closing:
+            replica = self.choose_replica(entry, scope=scope, downloads=downloads)
+            if replica is None or replica.is_dir or self._closing:
                 return None
             downloads[replica.account_id] += 1
             source = ExpectedItem(self.engine.endpoint(replica), replica)

@@ -7,10 +7,16 @@ from .file_table import accept_file_drag, emit_file_drop, has_file_mime, start_p
 class FolderTreeView(QTreeView):
     files_dropped = Signal(object, object, object, bool)
 
+    def __init__(self, export_files):
+        super().__init__()
+        self._export_files = export_files
+
     def startDrag(self, supported_actions):
         index = self.currentIndex()
         if index.flags() & Qt.ItemFlag.ItemIsDragEnabled:
-            start_path_drag(self, [index.data(Qt.ItemDataRole.UserRole).path])
+            node = index.data(Qt.ItemDataRole.UserRole)
+            if not self._export_files([node.entry], scope=node.scope):
+                start_path_drag(self, [node.path])
 
     def dragEnterEvent(self, event):
         if has_file_mime(event):

@@ -12,7 +12,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QApplication, QStyle
 
-from ..domain import Status
+from ..domain import LogicalEntry, Status
 from ..replicas import path_key
 
 
@@ -166,6 +166,7 @@ class FolderNode:
     children: list = field(default_factory=list)
     loaded: bool = False
     loading: bool = False
+    entry: LogicalEntry | None = None
 
 
 class FolderTreeModel(QAbstractItemModel):
@@ -266,7 +267,7 @@ class FolderTreeModel(QAbstractItemModel):
 
     def set_children(self, node, entries, *, required_child=None):
         children = [
-            FolderNode(e.name, e.path, scope=node.scope, parent=node)
+            FolderNode(e.name, e.path, scope=node.scope, parent=node, entry=e)
             for e in entries
             if e.is_dir and (not node.scope or any(r.account_id == node.scope for r in e.replicas))
         ]
